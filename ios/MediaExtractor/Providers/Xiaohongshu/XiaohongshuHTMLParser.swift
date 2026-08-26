@@ -101,7 +101,8 @@ struct XiaohongshuHTMLParser {
                 if Self.noteID(from: item) == targetNoteID, looksLikeNote(item) {
                     return (item, !maps.isEmpty)
                 }
-                if let card = unwrapNote(item["noteCard"] ?? item["note_card"]),
+                if let rawCard = item["noteCard"] ?? item["note_card"],
+                   let card = unwrapNote(rawCard),
                    Self.noteID(from: item) == targetNoteID || Self.noteID(from: card) == targetNoteID {
                     return (card, !maps.isEmpty)
                 }

@@ -34,14 +34,14 @@ public final class AppEnvironment: ObservableObject {
             result = try douyinProvider.parseWebSnapshot(
                 html: snapshot.html,
                 sourceURL: snapshot.sourceURL,
-                resolvedURL: snapshot.resolvedURL,
-                initialStateJSON: snapshot.initialStateJSON
+                resolvedURL: snapshot.resolvedURL
             )
         case .xiaohongshu:
             result = try xiaohongshuProvider.parseWebSnapshot(
                 html: snapshot.html,
                 sourceURL: snapshot.sourceURL,
-                resolvedURL: snapshot.resolvedURL
+                resolvedURL: snapshot.resolvedURL,
+                initialStateJSON: snapshot.initialStateJSON
             )
         case .twitter:
             throw MediaError.unsupportedURL
