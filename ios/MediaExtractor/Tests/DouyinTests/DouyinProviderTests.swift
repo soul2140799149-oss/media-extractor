@@ -91,7 +91,8 @@ private actor DouyinPageTransport: HTTPTransport {
     ]]
     let asset = DouyinMapper().videoAsset(from: video, referer: URL(string: "https://www.douyin.com/video/1")!)
     #expect(asset?.downloadVariants.count == 5)
-    #expect(asset?.downloadVariants.first?.sourceStrategy == "direct_cdn")
+    #expect(asset?.downloadVariants.first?.sourceStrategy != "signed_play_endpoint")
+    #expect(asset?.downloadVariants.dropLast().allSatisfy { PlatformRouter.normalizedHost($0.url).hasSuffix("douyinvod.com") } == true)
     #expect(asset?.downloadVariants.last?.sourceStrategy == "signed_play_endpoint")
     #expect(asset?.downloadVariants.contains(where: { $0.url.query == "token=a" }) == true)
 }
