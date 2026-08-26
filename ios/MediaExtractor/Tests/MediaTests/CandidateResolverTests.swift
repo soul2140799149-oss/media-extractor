@@ -166,3 +166,20 @@ private actor RefreshCounter {
     }
     #expect(await transport.URLs.isEmpty)
 }
+
+@Test func previewAndSavePolicyKeepsSelectedCleanSourceAndDropsKnownWatermarked() {
+    let selected = VideoVariant(
+        id: "selected", url: URL(string: "https://v3.douyinvod.com/selected")!,
+        sourceField: "video.bit_rate[0].play_addr", watermarkRisk: .clean
+    )
+    let watermarked = VideoVariant(
+        id: "watermarked", url: URL(string: "https://v6.douyinvod.com/mps/logo/b")!,
+        sourceField: "video.download_addr", watermarkRisk: .watermarked
+    )
+    let candidates = VideoCandidatePolicy.preferredForSave(
+        selectedPreview: selected,
+        candidates: [watermarked, selected],
+        platform: .douyin
+    )
+    #expect(candidates.map(\.id) == ["selected"])
+}

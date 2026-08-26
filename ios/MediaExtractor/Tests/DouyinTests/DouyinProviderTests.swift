@@ -132,6 +132,17 @@ private actor DouyinPageTransport: HTTPTransport {
     #expect(result.risk == .unknown)
 }
 
+@Test(arguments: [
+    "https://v3.douyinvod.com/video?watermark=1",
+    "https://v3.douyinvod.com/video?logo_name=FAKE_LOGO",
+])
+func URLWatermarkMarkersAreAlwaysKnownWatermarked(value: String) {
+    let result = DouyinWatermarkClassifier.classify(
+        field: "json_ld.video", url: URL(string: value)!, local: nil, parent: [:]
+    )
+    #expect(result.risk == .watermarked)
+}
+
 @Test func retriesIncomplete200PageOnceWithoutCache() async throws {
     let state: [String: Any] = ["aweme_detail": [
         "aweme_id": "123",
