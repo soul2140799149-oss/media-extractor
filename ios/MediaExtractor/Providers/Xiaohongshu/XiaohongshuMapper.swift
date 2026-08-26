@@ -126,7 +126,7 @@ struct XiaohongshuMapper {
                 }
             }
         }
-        for (field, priority) in [("urlDefault", 80), ("urlPre", 90), ("url", 95), ("urlList", 97)] where image[field] != nil {
+        for (field, priority) in [("urlDefault", 40), ("urlPre", 50), ("url", 60), ("urlList", 65)] where image[field] != nil {
             for (mirror, url) in ProviderParsing.mediaURLs(in: image[field], forceHTTPS: true).enumerated() {
                 candidates.append(ImageCandidate(
                     id: "xhs-image-\(index)-\(field)-\(mirror)",
