@@ -2,6 +2,9 @@ import SwiftUI
 
 struct HomeView: View {
     @StateObject private var model: ExtractorViewModel
+    @State private var showsSettings = false
+    @AppStorage("showDebugInfo") private var showsDebugInfo = false
+    @FocusState private var inputIsFocused: Bool
 
     init(environment: AppEnvironment) {
         _model = StateObject(wrappedValue: ExtractorViewModel(environment: environment))
@@ -9,51 +12,42 @@ struct HomeView: View {
 
     var body: some View {
         NavigationStack {
-            Form {
-                Section("分享文案或 URL") {
-                    TextEditor(text: $model.sourceText)
-                        .frame(minHeight: 130)
-                        .onChange(of: model.sourceText) { _, _ in model.detectPlatform() }
-                    HStack {
-                        Button("粘贴") { model.paste() }
-                        Spacer()
-                        Text(model.detectedPlatform?.displayName ?? "未识别平台")
-                            .foregroundStyle(.secondary)
+            ScrollView {
+                LazyVStack(spacing: 18) {
+                    header
+                    inputCard
+                    statusCard
+
+                    if let error = model.errorMessage {
+                        errorCard(error)
                     }
-                    Button("开始提取") { model.startExtraction() }
-                        .disabled(model.isLoading || model.sourceText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                    if model.isLoading {
-                        HStack {
-                            ProgressView()
-                            Text(model.statusMessage ?? "处理中")
-                            Spacer()
-                            Button("取消") { model.cancelActiveOperation() }
-                        }
+
+                    if model.result != nil {
+                        ResultView(model: model)
                     }
                 }
-
-                if let error = model.errorMessage {
-                    Section("错误") {
-                        Text(error).foregroundStyle(.red)
-                        if model.fallbackURL != nil, model.detectedPlatform != nil {
-                            Button("使用浏览器回退") { model.showsWebFallback = true }
-                        }
-                    }
-                }
-
-                if let status = model.statusMessage, !model.isLoading {
-                    Section("状态") { Text(status) }
-                }
-
-                if model.result != nil {
-                    Section {
-                        NavigationLink("查看解析结果") {
-                            ResultView(model: model)
-                        }
-                    }
+                .padding(.horizontal, 21)
+                .padding(.top, 18)
+                .padding(.bottom, 42)
+            }
+            .background(AppTheme.pageBackground.ignoresSafeArea())
+            .scrollDismissesKeyboard(.interactively)
+            .toolbar(.hidden, for: .navigationBar)
+            .overlay(alignment: .bottom) {
+                if let message = model.toastMessage {
+                    ToastView(message: message)
+                        .padding(.horizontal, 24)
+                        .padding(.bottom, 16)
+                        .allowsHitTesting(false)
                 }
             }
-            .navigationTitle("MediaExtractor")
+            .sheet(isPresented: $showsSettings) {
+                SettingsView(
+                    model: model,
+                    showsDebugInfo: $showsDebugInfo,
+                    appVersion: appVersion
+                )
+            }
             .sheet(isPresented: $model.showsWebFallback) {
                 if let url = model.fallbackURL {
                     WebFallbackView(url: url) { snapshot in
@@ -62,5 +56,201 @@ struct HomeView: View {
                 }
             }
         }
+    }
+
+    private var header: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(alignment: .center, spacing: 12) {
+                brandTitle
+                Spacer(minLength: 8)
+                headerActions
+            }
+
+            VStack(alignment: .leading, spacing: 14) {
+                brandTitle
+                headerActions
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var brandTitle: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 9) {
+            Text("媒体提取器 Pro")
+                .font(.system(size: 31, weight: .bold, design: .rounded))
+                .foregroundStyle(AppTheme.primaryText)
+                .lineLimit(1)
+                .minimumScaleFactor(0.78)
+            Text("v\(appVersion)")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(AppTheme.brandGreen)
+                .padding(.horizontal, 9)
+                .padding(.vertical, 5)
+                .background(AppTheme.secondaryGreen)
+                .clipShape(Capsule())
+        }
+    }
+
+    private var headerActions: some View {
+        HStack(spacing: 9) {
+            HeaderActionButton(title: "设置", systemImage: "gearshape") {
+                showsSettings = true
+            }
+            HeaderActionButton(title: "关闭", systemImage: "xmark") {
+                inputIsFocused = false
+                model.closeCurrentContent()
+            }
+        }
+    }
+
+    private var inputCard: some View {
+        VStack(alignment: .leading, spacing: 15) {
+            Text("分享链接或完整分享文案")
+                .font(.title3.weight(.bold))
+                .foregroundStyle(AppTheme.primaryText)
+
+            ZStack(alignment: .topLeading) {
+                if model.sourceText.isEmpty {
+                    Text("粘贴抖音或小红书分享内容")
+                        .font(.body)
+                        .foregroundStyle(AppTheme.secondaryText)
+                        .padding(.horizontal, 15)
+                        .padding(.vertical, 17)
+                        .allowsHitTesting(false)
+                }
+                TextEditor(text: $model.sourceText)
+                    .font(.body)
+                    .focused($inputIsFocused)
+                    .scrollContentBackground(.hidden)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 8)
+                    .frame(minHeight: 148)
+                    .background(Color.clear)
+                    .onChange(of: model.sourceText) { _, _ in model.detectPlatform() }
+            }
+            .background(AppTheme.insetBackground)
+            .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+
+            HStack {
+                Label("支持整段分享文案", systemImage: "text.quote")
+                    .font(.caption)
+                    .foregroundStyle(AppTheme.secondaryText)
+                Spacer()
+                Button {
+                    model.paste()
+                    inputIsFocused = false
+                } label: {
+                    Label("粘贴", systemImage: "doc.on.clipboard")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(AppTheme.brandGreen)
+                }
+            }
+
+            HStack(spacing: 12) {
+                Button("清空链接") {
+                    inputIsFocused = false
+                    model.clearSource()
+                }
+                .buttonStyle(AppActionButtonStyle(kind: .secondary))
+                .disabled(model.sourceText.isEmpty && model.result == nil && !model.isLoading)
+
+                Button(model.isLoading ? "正在提取…" : "开始提取") {
+                    inputIsFocused = false
+                    model.startExtraction()
+                }
+                .buttonStyle(AppActionButtonStyle(kind: .primary))
+                .disabled(
+                    model.isLoading
+                    || model.sourceText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                )
+            }
+
+            if model.isLoading {
+                HStack(spacing: 10) {
+                    ProgressView()
+                        .tint(AppTheme.brandGreen)
+                    Text(model.statusMessage ?? "正在处理")
+                        .font(.subheadline)
+                        .foregroundStyle(AppTheme.secondaryText)
+                        .lineLimit(2)
+                    Spacer(minLength: 4)
+                    Button("取消") { model.cancelActiveOperation() }
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.red)
+                }
+                .padding(.top, 2)
+            }
+        }
+        .appCard()
+    }
+
+    private var statusCard: some View {
+        VStack(alignment: .leading, spacing: 15) {
+            HStack {
+                Text("当前状态")
+                    .font(.title3.weight(.bold))
+                    .foregroundStyle(AppTheme.primaryText)
+                Spacer()
+                if let status = model.statusMessage, !status.isEmpty {
+                    Text(status)
+                        .font(.caption)
+                        .foregroundStyle(AppTheme.secondaryText)
+                        .lineLimit(1)
+                }
+            }
+
+            LazyVGrid(
+                columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)],
+                spacing: 12
+            ) {
+                StatusTile(label: "平台", value: model.platformStatusText)
+                StatusTile(label: "阶段", value: model.phaseText)
+                StatusTile(label: "耗时", value: model.elapsedStatusText)
+                StatusTile(label: "媒体", value: model.mediaStatusText)
+            }
+        }
+        .appCard()
+    }
+
+    private func errorCard(_ error: String) -> some View {
+        VStack(alignment: .leading, spacing: 13) {
+            HStack(alignment: .top, spacing: 10) {
+                Image(systemName: "exclamationmark.circle.fill")
+                    .foregroundStyle(.red)
+                Text(error)
+                    .font(.subheadline)
+                    .foregroundStyle(AppTheme.primaryText)
+            }
+            if model.result == nil, model.fallbackURL != nil, model.detectedPlatform != nil {
+                Button("使用浏览器回退") { model.showsWebFallback = true }
+                    .buttonStyle(AppActionButtonStyle(kind: .secondary))
+            }
+        }
+        .appCard()
+    }
+
+    private var appVersion: String {
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "—"
+    }
+}
+
+private struct HeaderActionButton: View {
+    let title: String
+    let systemImage: String
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Label(title, systemImage: systemImage)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(AppTheme.primaryText)
+                .padding(.horizontal, 13)
+                .frame(minHeight: 42)
+                .background(AppTheme.cardBackground)
+                .clipShape(RoundedRectangle(cornerRadius: 15, style: .continuous))
+                .shadow(color: Color.black.opacity(0.04), radius: 8, x: 0, y: 3)
+        }
+        .buttonStyle(.plain)
     }
 }
