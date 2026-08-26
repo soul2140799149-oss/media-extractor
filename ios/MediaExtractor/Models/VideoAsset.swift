@@ -11,6 +11,7 @@ public struct VideoAsset: Codable, Equatable, Identifiable, Sendable {
     public var posterCandidates: [ImageCandidate]
     public var resourceID: String?
     public var candidateVersion: String
+    public var diagnosticVariants: [VideoVariant]
 
     public init(
         id: String = UUID().uuidString,
@@ -22,7 +23,8 @@ public struct VideoAsset: Codable, Equatable, Identifiable, Sendable {
         downloadVariants: [VideoVariant] = [],
         posterCandidates: [ImageCandidate] = [],
         resourceID: String? = nil,
-        candidateVersion: String = ""
+        candidateVersion: String = "",
+        diagnosticVariants: [VideoVariant] = []
     ) {
         self.id = id
         self.thumbnail = thumbnail
@@ -34,5 +36,6 @@ public struct VideoAsset: Codable, Equatable, Identifiable, Sendable {
         self.posterCandidates = posterCandidates
         self.resourceID = resourceID
         self.candidateVersion = candidateVersion
+        self.diagnosticVariants = diagnosticVariants
     }
 }

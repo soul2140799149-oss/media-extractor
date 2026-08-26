@@ -96,6 +96,41 @@ private actor DouyinPageTransport: HTTPTransport {
     #expect(asset?.downloadVariants.contains(where: { $0.url.query == "token=a" }) == true)
 }
 
+@Test func classifiesCleanUnknownAndKnownWatermarkedVideoSources() {
+    let video: [String: Any] = ["video": [
+        "bit_rate": [["play_addr": ["url_list": ["https://v3.douyinvod.com/bitrate-clean"]]]],
+        "play_addr_h264": ["url_list": ["https://v6.douyinvod.com/root-clean"]],
+        "preview_addr": ["url_list": ["https://www.douyin.com/opaque-preview"]],
+        "download_addr": ["url_list": ["https://v9.douyinvod.com/mps/logo/watermarked"]],
+        "download_suffix_logo_addr": ["url_list": ["https://v11.douyinvod.com/logo?logo_name=fake"]],
+    ]]
+    let asset = DouyinMapper().videoAsset(from: video, referer: URL(string: "https://www.douyin.com/video/1")!)
+    #expect(asset?.variants.contains { $0.watermarkRisk == .clean } == true)
+    #expect(asset?.variants.contains { $0.watermarkRisk == .unknown } == true)
+    #expect(asset?.variants.contains { $0.watermarkRisk == .watermarked } == false)
+    #expect(asset?.diagnosticVariants.filter { $0.watermarkRisk == .watermarked }.count == 2)
+    #expect(asset?.diagnosticVariants.first { $0.sourceField.contains("download_addr") }?.classifierReason.contains("source_download_addr") == true)
+}
+
+@Test func onlyKnownWatermarkedSourceProducesNoSelectableVariant() {
+    let video: [String: Any] = ["video": [
+        "download_addr": ["url_list": ["https://v3.douyinvod.com/mps/logo/only"]],
+    ]]
+    let asset = DouyinMapper().videoAsset(from: video, referer: URL(string: "https://www.douyin.com/video/1")!)
+    #expect(asset?.variants.isEmpty == true)
+    #expect(asset?.diagnosticVariants.first?.watermarkRisk == .watermarked)
+}
+
+@Test func unknownWebCandidateRemainsUnknown() {
+    let result = DouyinWatermarkClassifier.classify(
+        field: "json_ld.video",
+        url: URL(string: "https://www.douyin.com/opaque/video")!,
+        local: nil,
+        parent: [:]
+    )
+    #expect(result.risk == .unknown)
+}
+
 @Test func retriesIncomplete200PageOnceWithoutCache() async throws {
     let state: [String: Any] = ["aweme_detail": [
         "aweme_id": "123",

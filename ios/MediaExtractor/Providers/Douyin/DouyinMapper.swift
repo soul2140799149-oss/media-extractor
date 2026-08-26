@@ -42,16 +42,28 @@ struct DouyinMapper {
                 )
             }
         } else if let url = page.fallbackVideo {
+            let classification = DouyinWatermarkClassifier.classify(
+                field: "json_ld.video", url: url, local: nil, parent: [:]
+            )
+            let candidate = VideoVariant(
+                id: "douyin-fallback-video-0",
+                url: url,
+                priority: 100,
+                headers: HTTPClient.defaultHeaders(referer: response.finalURL, purpose: .video),
+                sourceField: "json_ld.video",
+                watermarkRisk: classification.risk,
+                classifierReason: classification.evidence,
+                status: classification.status,
+                sourceStrategy: sourceStrategy(field: "json_ld.video", url: url)
+            )
             videos = [VideoAsset(
                 id: "douyin-fallback-video",
-                variants: [VideoVariant(
-                    id: "douyin-fallback-video-0",
-                    url: url,
-                    priority: 100,
-                    headers: HTTPClient.defaultHeaders(referer: response.finalURL, purpose: .video),
-                    sourceField: "json_ld.video"
-                )]
+                variants: VideoCandidatePolicy.selectable([candidate], platform: .douyin),
+                diagnosticVariants: [candidate]
             )]
+        }
+        if let video = videos.first, video.variants.isEmpty, !video.diagnosticVariants.isEmpty {
+            throw MediaError.noCleanVideo
         }
         guard !images.isEmpty || !videos.isEmpty else { throw MediaError.missingMedia }
         let livePhotos = images.compactMap { asset -> LivePhotoAsset? in
@@ -174,20 +186,30 @@ struct DouyinMapper {
 
     private func liveVideoCandidates(from image: [String: Any], resourceID: String?, referer: URL) -> [VideoVariant] {
         var variants: [VideoVariant] = []
+        func classified(_ url: URL, field: String) -> VideoVariant {
+            let classification = DouyinWatermarkClassifier.classify(field: field, url: url, local: image[field], parent: image)
+            return VideoVariant(
+                id: "dy-live-\(field)-\(variants.count)", url: url, priority: 40,
+                headers: HTTPClient.defaultHeaders(referer: referer, purpose: .video), sourceField: field,
+                resourceID: resourceID, watermarkRisk: classification.risk,
+                classifierReason: classification.evidence, status: classification.status,
+                sourceStrategy: sourceStrategy(field: field, url: url)
+            )
+        }
         if let video = image["video"] as? [String: Any], let asset = videoAsset(from: ["video": video], referer: referer) {
             variants.append(contentsOf: asset.variants)
             if let stream = video["stream"] as? [String: Any] {
-                variants += ProviderParsing.mediaURLs(in: stream["h264"]).enumerated().map { index, url in
-                    VideoVariant(id: "dy-live-h264-\(index)", url: url, priority: 30, headers: HTTPClient.defaultHeaders(referer: referer, purpose: .video), sourceField: "video.stream.h264", resourceID: resourceID)
+                variants += ProviderParsing.mediaURLs(in: stream["h264"]).map { url in
+                    classified(url, field: "video.stream.h264")
                 }
             }
         }
         for field in ["video_play_addr", "video_download_addr"] where image[field] != nil {
-            variants += ProviderParsing.mediaURLs(in: image[field]).enumerated().map { index, url in
-                VideoVariant(id: "dy-live-\(field)-\(index)", url: url, priority: 40, headers: HTTPClient.defaultHeaders(referer: referer, purpose: .video), sourceField: field, resourceID: resourceID)
+            variants += ProviderParsing.mediaURLs(in: image[field]).map { url in
+                classified(url, field: field)
             }
         }
-        return ProviderParsing.rankVideoVariants(variants)
+        return VideoCandidatePolicy.selectable(ProviderParsing.rankVideoVariants(variants), platform: .douyin)
     }
 
     func videoAsset(from item: [String: Any], referer: URL) -> VideoAsset? {
@@ -200,7 +222,7 @@ struct DouyinMapper {
             value: Any?, field: String, priority: Int, metadata: [String: Any], qualityGroup: String, codec: String?
         ) {
             for (mirror, url) in ProviderParsing.mediaURLs(in: value).enumerated() {
-                let classification = candidateClassification(field: field, url: url, local: value, parent: video)
+                let classification = DouyinWatermarkClassifier.classify(field: field, url: url, local: value, parent: video)
                 var effectivePriority = priority
                 if classification.status == "fallback_playback" { effectivePriority += 100 }
                 if classification.status == "explicit_watermarked" { effectivePriority += 200 }
@@ -222,9 +244,10 @@ struct DouyinMapper {
                     sourceField: "video.\(field)",
                     resourceID: resourceID,
                     progressive: url.pathExtension.lowercased() != "m3u8",
-                    watermarkState: classification.watermarkState,
+                    watermarkRisk: classification.risk,
+                    classifierReason: classification.evidence,
                     status: classification.status,
-                    sourceStrategy: sourceStrategy(field: field, url: url, evidence: classification.evidence),
+                    sourceStrategy: sourceStrategy(field: field, url: url),
                     mirrorGroupID: "\(qualityGroup):\(field)",
                     qualityGroupID: qualityGroup
                 ))
@@ -265,6 +288,9 @@ struct DouyinMapper {
                 for field in ["download_addr", "downloadAddr", "DownloadAddr"] where entry[field] != nil {
                     append(value: entry[field], field: "\(ratePath)[\(entryIndex)].\(field)", priority: 70, metadata: metadata, qualityGroup: "\(ratePath)-\(entryIndex)", codec: codec)
                 }
+                for field in ["download_suffix_logo_addr", "downloadSuffixLogoAddr", "download_with_logo_addr"] where entry[field] != nil {
+                    append(value: entry[field], field: "\(ratePath)[\(entryIndex)].\(field)", priority: 90, metadata: metadata, qualityGroup: "\(ratePath)-\(entryIndex)", codec: codec)
+                }
             }
         }
 
@@ -276,6 +302,8 @@ struct DouyinMapper {
             ("play_addr_bytevc1", 28, "bytevc1"), ("playAddrBytevc1", 28, "bytevc1"),
             ("play_addr", 30, nil), ("playAddr", 30, nil), ("PlayAddr", 30, nil),
             ("download_addr", 60, nil), ("downloadAddr", 60, nil), ("DownloadAddr", 60, nil),
+            ("download_suffix_logo_addr", 90, nil), ("downloadSuffixLogoAddr", 90, nil),
+            ("download_with_logo_addr", 90, nil),
             ("preview_addr", 75, nil),
         ]
         for (field, priority, codec) in rootSpecs where video[field] != nil {
@@ -284,7 +312,9 @@ struct DouyinMapper {
 
         let diagnostics = ProviderParsing.rankVideoVariants(all, limit: 60)
         guard !diagnostics.isEmpty else { return nil }
-        let eligible = diagnostics.filter { $0.status != "invalid" }
+        let eligible = VideoCandidatePolicy.selectable(
+            diagnostics.filter { $0.status != "invalid" }, platform: .douyin
+        )
         let preview = eligible.sorted(by: previewComesFirst)
         let download = eligible.sorted(by: downloadComesFirst)
         var posters: [ImageCandidate] = []
@@ -302,7 +332,8 @@ struct DouyinMapper {
             downloadVariants: Array(download.prefix(60)),
             posterCandidates: ProviderParsing.rankImageCandidates(posters),
             resourceID: resourceID,
-            candidateVersion: "douyin-video-formats-v5"
+            candidateVersion: "douyin-video-formats-v6",
+            diagnosticVariants: diagnostics
         )
     }
 
@@ -317,49 +348,18 @@ struct DouyinMapper {
         return right.candidates.contains { leftURLs.contains($0.url.absoluteString) }
     }
 
-    private func candidateClassification(field: String, url: URL, local: Any?, parent: [String: Any]) -> (status: String, watermarkState: String, evidence: [String]) {
-        let lowerField = field.lowercased()
-        let localWatermark = ProviderParsing.bool(local, keys: "has_watermark", "hasWatermark", "is_watermark", "isWatermark")
-        let parentWatermark = ProviderParsing.bool(parent, keys: "has_watermark", "hasWatermark", "is_watermark", "isWatermark")
-        let free = ProviderParsing.bool(local, keys: "watermark_free", "watermarkFree", "is_watermark_free", "isWatermarkFree") == true
-        let path = url.path.lowercased()
-        let segments = Set(path.split(separator: "/").map(String.init))
-        let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
-        var explicit: [String] = []
-        if segments.contains("playwm") { explicit.append("url_playwm") }
-        if query.contains(where: { $0.name == "watermark" && $0.value == "1" }) { explicit.append("query_watermark_1") }
-        for (marker, evidence) in [("tplv-dy-water", "tpl_water_template"), ("dy-water", "dy_water_path"), ("owner_watermark", "owner_watermark_path"), ("watermark_image", "watermark_image_path")] where path.contains(marker) {
-            explicit.append(evidence)
-        }
-        let isPlay = lowerField.contains("play_addr") || lowerField.contains("playaddr")
-        let isDownload = lowerField.contains("download_addr") || lowerField.contains("downloadaddr")
-        if (localWatermark == true && isDownload) || !explicit.isEmpty {
-            return ("explicit_watermarked", "watermarked_hint", explicit)
-        }
-        if isPlay {
-            var evidence = ["source_play_addr"]
-            if query.contains(where: { $0.name == "watermark" && $0.value == "0" }) { evidence.append("endpoint_watermark_0") }
-            if free { evidence.append("explicit_watermark_free_field") }
-            return ("eligible_playback", free || evidence.contains("endpoint_watermark_0") ? "clean_hint" : "unknown", evidence)
-        }
-        if isDownload, parentWatermark == true {
-            return ("explicit_watermarked", "watermarked_hint", ["explicit_has_watermark_parent_download"])
-        }
-        return ("fallback_playback", "unknown", [isDownload ? "source_download_addr" : "source_unclassified_playback"])
-    }
-
-    private func sourceStrategy(field: String, url: URL, evidence: [String]) -> String {
+    private func sourceStrategy(field: String, url: URL) -> String {
         let lower = field.lowercased()
+        if lower.hasPrefix("bitrateinfo[") { return "structured_web_bitrate" }
+        if lower.hasPrefix("bit_rate[") { return "structured_bit_rate" }
+        if lower.contains("download") { return "structured_download" }
+        if lower.contains("play_addr_h264") || lower.contains("playaddrh264") { return "structured_root_h264" }
+        if lower.contains("265") || lower.contains("256") || lower.contains("bytevc") { return "structured_root_h265" }
         if url.path.lowercased().contains("/aweme/v1/play") { return "signed_play_endpoint" }
         let host = PlatformRouter.normalizedHost(url)
         if PlatformRouter.hostMatches(host, roots: ["douyinvod.com", "idouyinvod.com", "douyincdn.com", "zjcdn.com"]) {
             return "direct_cdn"
         }
-        if lower.hasPrefix("bitrateinfo[") { return "structured_web_bitrate" }
-        if lower.hasPrefix("bit_rate[") { return "structured_bit_rate" }
-        if lower.contains("download") { return "structured_download" }
-        if ["play_addr_h264", "playaddrh264"].contains(lower) { return "structured_root_h264" }
-        if lower.contains("265") || lower.contains("256") || lower.contains("bytevc") { return "structured_root_h265" }
         if lower.contains("play") || lower.contains("preview") { return "structured_root_play" }
         return "structured_unknown"
     }
@@ -368,6 +368,7 @@ struct DouyinMapper {
         func key(_ item: VideoVariant) -> [Int] {
             let codec = item.codec?.lowercased() ?? "unknown"
             return [
+                watermarkRank(item.watermarkRisk),
                 strategyRank(item.sourceStrategy),
                 item.progressive == true ? 0 : 1,
                 ["h264", "avc", "avc1"].contains(codec) ? 0 : codec == "unknown" ? 1 : 2,
@@ -382,9 +383,9 @@ struct DouyinMapper {
     private func downloadComesFirst(_ left: VideoVariant, _ right: VideoVariant) -> Bool {
         func key(_ item: VideoVariant) -> [Int] {
             [
+                watermarkRank(item.watermarkRisk),
                 strategyRank(item.sourceStrategy),
                 -((item.width ?? 0) * (item.height ?? 0)), -(item.bitrate ?? 0),
-                item.watermarkState == "clean_hint" ? 0 : item.watermarkState == "unknown" ? 1 : 2,
                 item.status == "eligible_playback" ? 0 : item.status == "fallback_playback" ? 1 : 2,
                 item.priority,
             ]
@@ -394,16 +395,68 @@ struct DouyinMapper {
 
     private func strategyRank(_ strategy: String) -> Int {
         switch strategy {
-        case "direct_cdn": return 0
-        case "structured_web_bitrate", "structured_bit_rate", "structured_root_h264", "structured_root_h265", "structured_root_play": return 1
+        case "structured_web_bitrate", "structured_bit_rate": return 0
+        case "direct_cdn", "structured_root_h264", "structured_root_h265", "structured_root_play": return 1
         case "signed_play_endpoint": return 2
         case "structured_download": return 3
         default: return 4
         }
     }
 
+    private func watermarkRank(_ risk: WatermarkRisk) -> Int {
+        switch risk {
+        case .clean: return 0
+        case .unknown: return 1
+        case .watermarked: return 2
+        }
+    }
+
     private func lexicographicallyLess(_ left: [Int], _ right: [Int]) -> Bool {
         for (a, b) in zip(left, right) where a != b { return a < b }
         return false
+    }
+}
+
+struct DouyinWatermarkClassification {
+    var risk: WatermarkRisk
+    var status: String
+    var evidence: [String]
+}
+
+enum DouyinWatermarkClassifier {
+    static func classify(field: String, url: URL, local: Any?, parent: [String: Any]) -> DouyinWatermarkClassification {
+        let lowerField = field.lowercased()
+        let path = url.path.lowercased()
+        let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+        let queryNames = Set(query.map { $0.name.lowercased() })
+        var watermarked: [String] = []
+        if lowerField.contains("download_addr") || lowerField.contains("downloadaddr") { watermarked.append("source_download_addr") }
+        if lowerField.contains("suffix_logo") || lowerField.contains("with_logo") { watermarked.append("source_logo_download") }
+        if lowerField.contains("watermark") && !lowerField.contains("watermark_free") { watermarked.append("source_watermark_field") }
+        if path.contains("/mps/logo/") { watermarked.append("url_mps_logo") }
+        if path.split(separator: "/").contains("playwm") { watermarked.append("url_playwm") }
+        if query.contains(where: { $0.name.lowercased() == "watermark" && $0.value == "1" }) { watermarked.append("query_watermark_1") }
+        if queryNames.contains("logo_name") { watermarked.append("query_logo_name") }
+        if ProviderParsing.bool(local, keys: "has_watermark", "hasWatermark", "is_watermark", "isWatermark") == true
+            || ProviderParsing.bool(parent, keys: "has_watermark", "hasWatermark", "is_watermark", "isWatermark") == true {
+            watermarked.append("metadata_has_watermark")
+        }
+        if !watermarked.isEmpty {
+            return .init(risk: .watermarked, status: "explicit_watermarked", evidence: watermarked)
+        }
+
+        let host = PlatformRouter.normalizedHost(url)
+        let isDirectCDN = PlatformRouter.hostMatches(host, roots: ["douyinvod.com", "idouyinvod.com", "douyincdn.com", "zjcdn.com"])
+        let isPlayField = lowerField.contains("play_addr") || lowerField.contains("playaddr")
+        if lowerField.hasPrefix("bit_rate[") && isPlayField {
+            return .init(risk: .clean, status: "eligible_playback", evidence: ["bit_rate_play_addr"])
+        }
+        if isPlayField || isDirectCDN {
+            return .init(risk: .clean, status: "eligible_playback", evidence: [isDirectCDN ? "direct_douyinvod" : "structured_play_addr"])
+        }
+        if path.contains("/aweme/v1/play"), query.contains(where: { $0.name.lowercased() == "watermark" && $0.value == "0" }) {
+            return .init(risk: .clean, status: "eligible_playback", evidence: ["playback_endpoint_watermark_0"])
+        }
+        return .init(risk: .unknown, status: "fallback_playback", evidence: ["unclassified_playback"])
     }
 }

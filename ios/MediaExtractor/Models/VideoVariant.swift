@@ -1,5 +1,11 @@
 import Foundation
 
+public enum WatermarkRisk: String, Codable, Equatable, Sendable {
+    case clean
+    case unknown
+    case watermarked
+}
+
 public struct VideoVariant: Codable, Equatable, Identifiable, Sendable {
     public var id: String
     public var url: URL
@@ -15,7 +21,8 @@ public struct VideoVariant: Codable, Equatable, Identifiable, Sendable {
     public var sourceField: String
     public var resourceID: String?
     public var progressive: Bool?
-    public var watermarkState: String
+    public var watermarkRisk: WatermarkRisk
+    public var classifierReason: [String]
     public var status: String
     public var sourceStrategy: String
     public var mirrorGroupID: String
@@ -36,7 +43,8 @@ public struct VideoVariant: Codable, Equatable, Identifiable, Sendable {
         sourceField: String,
         resourceID: String? = nil,
         progressive: Bool? = nil,
-        watermarkState: String = "unknown",
+        watermarkRisk: WatermarkRisk = .unknown,
+        classifierReason: [String] = [],
         status: String = "fallback_playback",
         sourceStrategy: String = "structured_unknown",
         mirrorGroupID: String = "",
@@ -56,10 +64,19 @@ public struct VideoVariant: Codable, Equatable, Identifiable, Sendable {
         self.sourceField = sourceField
         self.resourceID = resourceID
         self.progressive = progressive
-        self.watermarkState = watermarkState
+        self.watermarkRisk = watermarkRisk
+        self.classifierReason = classifierReason
         self.status = status
         self.sourceStrategy = sourceStrategy
         self.mirrorGroupID = mirrorGroupID
         self.qualityGroupID = qualityGroupID
+    }
+
+    public var watermarkState: String {
+        switch watermarkRisk {
+        case .clean: return "clean"
+        case .unknown: return "unknown"
+        case .watermarked: return "watermarked"
+        }
     }
 }
