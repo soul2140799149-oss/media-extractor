@@ -123,10 +123,14 @@ public struct XiaohongshuProvider: MediaProvider {
     public func parseWebSnapshot(
         html: String,
         sourceURL: URL,
-        resolvedURL: URL
+        resolvedURL: URL,
+        initialStateJSON: String? = nil
     ) throws -> MediaResult {
         let context = XHSContext(originalInputURL: sourceURL, redirectedURL: resolvedURL)
-        let page = parser.parse(html: html, pageURL: resolvedURL, context: context)
+        let stateHTML = initialStateJSON.map {
+            html + "<script id=\"__INITIAL_STATE__\" type=\"application/json\">\($0)</script>"
+        } ?? html
+        let page = parser.parse(html: stateHTML, pageURL: resolvedURL, context: context)
         if page.securityState != .none {
             throw MediaError.webFallbackRequired("当前 WebKit 页面仍是小红书安全验证页；应用不会自动绕过验证。")
         }
@@ -134,7 +138,7 @@ public struct XiaohongshuProvider: MediaProvider {
             finalURL: resolvedURL,
             statusCode: 200,
             headers: ["Content-Type": "text/html"],
-            body: Data(html.utf8)
+            body: Data(stateHTML.utf8)
         )
         return try mapper.map(page: page, sourceURL: sourceURL, response: response)
     }

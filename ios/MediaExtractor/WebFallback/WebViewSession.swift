@@ -6,6 +6,7 @@ public struct WebPageSnapshot {
     public var sourceURL: URL
     public var resolvedURL: URL
     public var html: String
+    public var initialStateJSON: String?
     public var cookies: [HTTPCookie]
 }
 
@@ -46,10 +47,14 @@ public final class WebViewSession: NSObject, ObservableObject, WKNavigationDeleg
             throw MediaError.parse("无法读取当前 WebView 页面 DOM。")
         }
         let cookies = await webView.configuration.websiteDataStore.httpCookieStore.allCookies()
+        let stateValue = try? await webView.evaluateJavaScript(
+            "typeof window.__INITIAL_STATE__ === 'undefined' ? null : JSON.stringify(window.__INITIAL_STATE__)"
+        )
         return WebPageSnapshot(
             sourceURL: sourceURL,
             resolvedURL: resolvedURL,
             html: html,
+            initialStateJSON: stateValue as? String,
             cookies: cookies
         )
     }

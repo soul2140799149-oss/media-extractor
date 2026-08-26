@@ -225,7 +225,49 @@ func extractsSupportedNoteIDPaths(value: String) {
     }
 }
 
-@Test func rootVideoWinsOverGalleryAndOriginLeadsDownload() throws {
+@Test func unwrapsEveryReactiveNoteMapShape() throws {
+    let note: [String: Any] = [
+        "noteId": "wanted", "title": "wrapped",
+        "imageList": [["url": "https://sns-webpic-qc.xhscdn.com/a"]],
+    ]
+    let wrappers: [(String, Any)] = [
+        ("plain", ["wanted": ["note": note]]),
+        ("value", ["value": ["wanted": ["note": note]]]),
+        ("_value", ["_value": ["wanted": ["note": note]]]),
+        ("_rawValue", ["_rawValue": ["wanted": ["note": note]]]),
+    ]
+    for (_, wrapper) in wrappers {
+        let result = try xhsFixtureResult(
+            try xhsHTML(["note": ["noteDetailMap": wrapper]]),
+            finalURL: URL(string: "https://www.xiaohongshu.com/explore/wanted")!
+        )
+        #expect(result.title == "wrapped")
+        #expect(result.images.count == 1)
+    }
+}
+
+@Test func exactTargetInFeedWinsOverRecommendation() throws {
+    let target: [String: Any] = [
+        "noteId": "wanted", "title": "target",
+        "imageList": [["url": "https://sns-webpic-qc.xhscdn.com/target"]],
+    ]
+    let recommendation: [String: Any] = [
+        "noteId": "other", "title": "wrong",
+        "imageList": [["url": "https://sns-webpic-qc.xhscdn.com/wrong"]],
+    ]
+    let state: [String: Any] = ["feed": ["feeds": ["_rawValue": [
+        ["id": "other", "noteCard": recommendation],
+        ["id": "wanted", "noteCard": target],
+    ]]]]
+    let result = try xhsFixtureResult(
+        try xhsHTML(state),
+        finalURL: URL(string: "https://www.xiaohongshu.com/explore/wanted")!
+    )
+    #expect(result.title == "target")
+    #expect(result.images[0].candidates.contains { $0.url.lastPathComponent == "target" })
+}
+
+@Test func rootVideoWinsOverGalleryAndH264LeadsPreviewAndDownload() throws {
     let note: [String: Any] = [
         "noteId": "wanted",
         "imageList": [["urlDefault": "https://sns-webpic-qc.xhscdn.com/notes_pre_post/cover!webp"]],
@@ -237,8 +279,59 @@ func extractsSupportedNoteIDPaths(value: String) {
     let result = try xhsFixtureResult(try xhsHTML(["note": ["noteDetailMap": ["wanted": ["note": note]]]]), finalURL: URL(string: "https://www.xiaohongshu.com/explore/wanted")!)
     #expect(result.images.isEmpty)
     #expect(result.videos[0].variants.first?.codec == "h264")
-    #expect(result.videos[0].downloadVariants.first?.codec == "origin")
+    #expect(result.videos[0].downloadVariants.first?.codec == "h264")
     #expect(result.videos[0].posterCandidates.first?.sourceField == "imageList[0].urlDefault")
+}
+
+@Test func keepsEveryModernVideoCodecMasterAndBackupWithMetadata() throws {
+    let note: [String: Any] = [
+        "noteId": "wanted",
+        "video": ["media": ["stream": [
+            "h264": [["masterUrl": "https://sns-video-bd.xhscdn.com/h264.mp4", "backupUrls": ["https://sns-video-qc.xhscdn.com/h264-backup.mp4"], "width": 1080, "height": 1920, "videoBitrate": 1234, "fps": 30]],
+            "h265": [["masterUrl": "https://sns-video-bd.xhscdn.com/h265.mp4"]],
+            "av1": [["masterUrl": "https://sns-video-bd.xhscdn.com/av1.m3u8"]],
+        ]]],
+    ]
+    let result = try xhsFixtureResult(
+        try xhsHTML(["note": ["noteDetailMap": ["wanted": ["note": note]]]]),
+        finalURL: URL(string: "https://www.xiaohongshu.com/explore/wanted")!
+    )
+    let variants = result.videos[0].variants
+    #expect(variants.filter { $0.codec == "h264" }.count == 2)
+    #expect(variants.contains { $0.codec == "h265" })
+    #expect(variants.contains { $0.codec == "av1" && $0.progressive == false })
+    #expect(variants.first { $0.codec == "h264" }?.fps == 30)
+}
+
+@Test func fallsBackToLegacyOriginVideoKeyOnlyWithoutModernStreams() throws {
+    let note: [String: Any] = [
+        "noteId": "wanted",
+        "video": ["consumer": ["originVideoKey": "legacy/path/video.mp4"]],
+    ]
+    let result = try xhsFixtureResult(
+        try xhsHTML(["note": ["noteDetailMap": ["wanted": ["note": note]]]]),
+        finalURL: URL(string: "https://www.xiaohongshu.com/explore/wanted")!
+    )
+    #expect(result.videos[0].variants.first?.url.absoluteString == "https://sns-video-bd.xhscdn.com/legacy/path/video.mp4")
+    #expect(result.videos[0].variants.first?.sourceField == "video.consumer.originVideoKey")
+}
+
+@Test func webSnapshotUsesResolvedContextAndSharedInitialStateMapper() throws {
+    let note: [String: Any] = [
+        "noteId": "wanted", "title": "from web state",
+        "imageList": [["url": "https://sns-webpic-qc.xhscdn.com/a"]],
+    ]
+    let data = try JSONSerialization.data(withJSONObject: ["note": ["noteDetailMap": ["wanted": ["note": note]]]])
+    let json = try #require(String(data: data, encoding: .utf8))
+    let source = URL(string: "https://xhslink.com/o/FAKE_SHORT")!
+    let resolved = URL(string: "https://www.xiaohongshu.com/explore/wanted?xsec_token=FAKE_WEB_TOKEN=&xsec_source=pc_share")!
+    let result = try XiaohongshuProvider(client: HTTPClient()).parseWebSnapshot(
+        html: "<html></html>", sourceURL: source, resolvedURL: resolved, initialStateJSON: json
+    )
+    #expect(result.title == "from web state")
+    #expect(result.sourceURL == source)
+    #expect(result.resolvedURL == resolved)
+    #expect(result.metadata["xhsHasToken"] == "true")
 }
 
 @Test func undefinedInsideStringIsPreserved() throws {

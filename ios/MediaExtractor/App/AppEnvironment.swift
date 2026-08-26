@@ -34,7 +34,8 @@ public final class AppEnvironment: ObservableObject {
             result = try douyinProvider.parseWebSnapshot(
                 html: snapshot.html,
                 sourceURL: snapshot.sourceURL,
-                resolvedURL: snapshot.resolvedURL
+                resolvedURL: snapshot.resolvedURL,
+                initialStateJSON: snapshot.initialStateJSON
             )
         case .xiaohongshu:
             result = try xiaohongshuProvider.parseWebSnapshot(

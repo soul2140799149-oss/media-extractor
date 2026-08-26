@@ -75,7 +75,7 @@ struct XiaohongshuHTMLParser {
         var maps: [[String: Any]] = []
         for item in ProviderParsing.dictionaries(in: state) {
             for key in ["noteDetailMap", "note_detail_map"] {
-                if let map = item[key] as? [String: Any] { maps.append(map) }
+                if let map = unwrapReactive(item[key]) as? [String: Any] { maps.append(map) }
             }
         }
         if !maps.isEmpty {
@@ -92,10 +92,21 @@ struct XiaohongshuHTMLParser {
                         }
                     }
                 }
-                return (nil, true)
             }
             let candidates = maps.flatMap { $0.values.compactMap(unwrapNote) }
-            if candidates.count == 1 { return (candidates[0], true) }
+            if targetNoteID == nil, candidates.count == 1 { return (candidates[0], true) }
+        }
+        if let targetNoteID {
+            for item in ProviderParsing.dictionaries(in: state) {
+                if Self.noteID(from: item) == targetNoteID, looksLikeNote(item) {
+                    return (item, !maps.isEmpty)
+                }
+                if let card = unwrapNote(item["noteCard"] ?? item["note_card"]),
+                   Self.noteID(from: item) == targetNoteID || Self.noteID(from: card) == targetNoteID {
+                    return (card, !maps.isEmpty)
+                }
+            }
+            return (nil, !maps.isEmpty)
         }
         return (bestNote(in: state), !maps.isEmpty)
     }
@@ -135,11 +146,27 @@ struct XiaohongshuHTMLParser {
     }
 
     private func unwrapNote(_ value: Any) -> [String: Any]? {
-        guard let dictionary = value as? [String: Any] else { return nil }
-        for key in ["note", "noteDetail", "note_detail"] {
-            if let note = dictionary[key] as? [String: Any] { return note }
+        guard let dictionary = unwrapReactive(value) as? [String: Any] else { return nil }
+        for key in ["note", "noteDetail", "note_detail", "noteCard", "note_card"] {
+            if let note = unwrapReactive(dictionary[key]) as? [String: Any] { return note }
         }
         return dictionary
+    }
+
+    private func unwrapReactive(_ value: Any?) -> Any? {
+        var current = value
+        for _ in 0..<8 {
+            guard let dictionary = current as? [String: Any] else { return current }
+            let wrapper = ["value", "_value", "_rawValue"].first { dictionary[$0] != nil }
+            guard let wrapper else { return current }
+            current = dictionary[wrapper]
+        }
+        return current
+    }
+
+    private func looksLikeNote(_ value: [String: Any]) -> Bool {
+        let keys = Set(value.keys)
+        return !keys.isDisjoint(with: ["imageList", "image_list", "images", "video", "title", "desc", "description"])
     }
 
     private static func noteID(from note: [String: Any]) -> String? {

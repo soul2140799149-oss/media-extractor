@@ -228,10 +228,9 @@ struct XiaohongshuMapper {
     }
 
     func videoAsset(from note: [String: Any], referer: URL) -> VideoAsset? {
-        guard let video = note["video"] as? [String: Any],
-              let media = video["media"] as? [String: Any],
-              let stream = media["stream"] as? [String: Any]
-        else { return nil }
+        guard let video = note["video"] as? [String: Any] else { return nil }
+        let media = video["media"] as? [String: Any] ?? [:]
+        let stream = media["stream"] as? [String: Any] ?? [:]
         let consumer = video["consumer"] as? [String: Any]
         let resourceID = ProviderParsing.firstText(video, keys: "videoId", "video_id", "id")
             ?? ProviderParsing.firstText(consumer, keys: "originVideoKey")
@@ -239,14 +238,15 @@ struct XiaohongshuMapper {
         var preview: [VideoVariant] = []
         var download: [VideoVariant] = []
         let groups: [(String, Int, Int, String)] = [
-            ("h264", 10, 20, "h264"), ("origin", 20, 5, "origin"),
-            ("h265", 60, 15, "h265"), ("av1", 70, 18, "av1"), ("h266", 80, 20, "h266"),
+            ("h264", 10, 10, "h264"), ("origin", 20, 20, "origin"),
+            ("h265", 30, 30, "h265"), ("av1", 40, 40, "av1"), ("h266", 50, 50, "h266"),
         ]
         for (group, previewPriority, downloadPriority, defaultCodec) in groups {
             for (entryIndex, entry) in streamEntries(stream[group]).enumerated() {
                 let width = ProviderParsing.firstInt(entry, keys: "width")
                 let height = ProviderParsing.firstInt(entry, keys: "height")
                 let bitrate = ProviderParsing.firstInt(entry, keys: "avgBitrate", "videoBitrate", "bitrate")
+                let fps = ProviderParsing.firstInt(entry, keys: "fps", "FPS", "frameRate")
                 let dataSize = ProviderParsing.firstInt(entry, keys: "size", "data_size")
                 let quality = ProviderParsing.firstText(entry, keys: "qualityType", "streamDesc")
                 let codec = ProviderParsing.firstText(entry, keys: "videoCodec", "codec") ?? defaultCodec
@@ -257,11 +257,28 @@ struct XiaohongshuMapper {
                 for (field, value) in fields {
                     for (mirror, url) in ProviderParsing.mediaURLs(in: value).enumerated() {
                         let commonID = "xhs-video-\(group)-\(entryIndex)-\(field)-\(mirror)"
-                        preview.append(VideoVariant(id: commonID + "-preview", url: url, quality: quality, width: width, height: height, codec: codec, bitrate: bitrate, dataSize: dataSize, priority: previewPriority, headers: videoHeaders, sourceField: "video.media.stream.\(group).\(field)", resourceID: resourceID, progressive: url.pathExtension.lowercased() != "m3u8"))
-                        download.append(VideoVariant(id: commonID + "-download", url: url, quality: quality, width: width, height: height, codec: codec, bitrate: bitrate, dataSize: dataSize, priority: downloadPriority, headers: videoHeaders, sourceField: "video.media.stream.\(group).\(field)", resourceID: resourceID, progressive: url.pathExtension.lowercased() != "m3u8"))
+                        let progressive = !isHLS(url)
+                        preview.append(VideoVariant(id: commonID + "-preview", url: url, quality: quality, width: width, height: height, codec: codec, bitrate: bitrate, fps: fps, dataSize: dataSize, priority: previewPriority, headers: videoHeaders, sourceField: "video.media.stream.\(group).\(field)", resourceID: resourceID, progressive: progressive))
+                        download.append(VideoVariant(id: commonID + "-download", url: url, quality: quality, width: width, height: height, codec: codec, bitrate: bitrate, fps: fps, dataSize: dataSize, priority: downloadPriority, headers: videoHeaders, sourceField: "video.media.stream.\(group).\(field)", resourceID: resourceID, progressive: progressive))
                     }
                 }
             }
+        }
+        if preview.isEmpty,
+           let key = ProviderParsing.firstText(consumer, keys: "originVideoKey"),
+           let legacyURL = legacyVideoURL(key) {
+            let legacy = VideoVariant(
+                id: "xhs-video-legacy",
+                url: legacyURL,
+                codec: "h264",
+                priority: 90,
+                headers: videoHeaders,
+                sourceField: "video.consumer.originVideoKey",
+                resourceID: resourceID,
+                progressive: true
+            )
+            preview = [legacy]
+            download = [legacy]
         }
         preview = ProviderParsing.rankVideoVariants(preview, limit: 24)
         download = ProviderParsing.rankVideoVariants(download, limit: 24)
@@ -299,8 +316,23 @@ struct XiaohongshuMapper {
             downloadVariants: download,
             posterCandidates: ProviderParsing.rankImageCandidates(posters),
             resourceID: resourceID,
-            candidateVersion: "xiaohongshu-video-v1"
+            candidateVersion: "xiaohongshu-video-v2"
         )
+    }
+
+    private func isHLS(_ url: URL) -> Bool {
+        url.pathExtension.lowercased() == "m3u8"
+            || url.absoluteString.lowercased().contains(".m3u8?")
+    }
+
+    private func legacyVideoURL(_ key: String) -> URL? {
+        let clean = key.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        guard !clean.isEmpty,
+              !clean.contains(".."),
+              !clean.contains("\\"),
+              !clean.contains(":")
+        else { return nil }
+        return URL(string: "https://sns-video-bd.xhscdn.com/\(clean)")
     }
 
     func resourceToken(from url: URL) -> String? {
