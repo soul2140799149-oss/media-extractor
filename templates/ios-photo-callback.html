@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#4CAF50">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <link rel="stylesheet" href="/static/style.css?v=18">
+  <title>{{ heading }}</title>
+</head>
+<body>
+  <main class="app-shell install-shell">
+    <section class="install-card callback-card callback-{{ callback_state }}">
+      <h1>{{ heading }}</h1>
+      <p>{{ message }}</p>
+      {% if callback_state == "error" %}
+        <p class="callback-trace">错误编号：{{ trace_id }}</p>
+      {% endif %}
+      <a class="button button-primary install-button" href="/">返回媒体提取器</a>
+    </section>
+  </main>
+</body>
+</html>

@@ -1,0 +1,25 @@
+[Unit]
+Description=Media Extractor Flask Service
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=mediaapp
+Group=mediaapp
+WorkingDirectory=/opt/media-extractor
+EnvironmentFile=/etc/media-extractor/media-extractor.env
+ExecStart=/opt/media-extractor/.venv/bin/gunicorn -c /opt/media-extractor/gunicorn.conf.py wsgi:app
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=30
+KillSignal=SIGTERM
+PrivateTmp=true
+NoNewPrivileges=true
+ProtectSystem=full
+ProtectHome=true
+ReadWritePaths=/var/lib/media-extractor
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

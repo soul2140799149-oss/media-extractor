@@ -1,0 +1,16 @@
+[Unit]
+Description=Remove expired Media Extractor temporary files
+
+[Service]
+Type=oneshot
+User=mediaapp
+Group=mediaapp
+WorkingDirectory=/opt/media-extractor
+EnvironmentFile=/etc/media-extractor/media-extractor.env
+ExecStart=/opt/media-extractor/.venv/bin/python /opt/media-extractor/scripts/cleanup_temp.py
+PrivateTmp=true
+NoNewPrivileges=true
+ProtectSystem=full
+ProtectHome=true
+ReadWritePaths=/var/lib/media-extractor
+UMask=0077

@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>PayloadUUID</key><string>__ROOT_UUID__</string>
+  <key>PayloadIdentifier</key><string>__IDENTIFIER__</string>
+  <key>PayloadType</key><string>Configuration</string>
+  <key>PayloadVersion</key><integer>1</integer>
+  <key>PayloadDisplayName</key><string>__NAME__</string>
+  <key>PayloadDescription</key><string>__DESCRIPTION__</string>
+  <key>PayloadOrganization</key><string>__ORGANIZATION__</string>
+  <key>PayloadContent</key>
+  <array>
+    <dict>
+      <key>PayloadUUID</key><string>__WEBCLIP_UUID__</string>
+      <key>PayloadIdentifier</key><string>__IDENTIFIER__.webclip</string>
+      <key>PayloadType</key><string>com.apple.webClip.managed</string>
+      <key>PayloadVersion</key><integer>1</integer>
+      <key>PayloadDisplayName</key><string>__NAME__</string>
+      <key>Label</key><string>__NAME__</string>
+      <key>URL</key><string>__URL__</string>
+      <key>FullScreen</key><true/>
+      <key>IsRemovable</key><true/>
+      <key>Precomposed</key><true/>
+      <key>Icon</key><data></data>
+    </dict>
+  </array>
+</dict>
+</plist>

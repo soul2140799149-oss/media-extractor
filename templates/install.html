@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#4CAF50">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-title" content="媒体提取器">
+  <link rel="manifest" href="/static/manifest.webmanifest">
+  <link rel="apple-touch-icon" sizes="180x180" href="/static/icons/apple-touch-icon.png">
+  <link rel="stylesheet" href="/static/style.css?v=18">
+  <title>安装媒体提取器</title>
+</head>
+<body>
+  <main class="app-shell install-shell">
+    <a class="back-link" href="/">← 返回媒体提取器</a>
+    <section class="install-card">
+      <img class="install-icon" src="/static/icons/icon-192.png" width="96" height="96" alt="媒体提取器图标">
+      <h1>{{ app_name }}</h1>
+      <p class="install-intro">安装 Apple Web Clip 后，主屏幕会出现“媒体提取器”图标，并以独立 Web App 形式打开本站。</p>
+      <div class="deployment-address">
+        <strong>当前部署地址</strong>
+        <span>{{ base_url or "尚未配置" }}</span>
+      </div>
+      {% if base_url_error %}
+        <div class="error-box install-error" role="alert">{{ base_url_error }}</div>
+      {% endif %}
+      {% if local_http %}
+        <div class="notice-box">这是局域网 HTTP 地址；离开当前 Wi-Fi 后将无法使用。公网部署必须使用 HTTPS。</div>
+      {% endif %}
+      <a class="button button-primary install-button{% if not base_url %} is-disabled{% endif %}"
+         {% if base_url %}href="/install/media-extractor.mobileconfig"{% else %}aria-disabled="true"{% endif %}>
+        安装到 iPhone
+      </a>
+    </section>
+
+    <section class="install-card instructions-card">
+      <h2>安装步骤</h2>
+      <ol>
+        <li>使用 iPhone Safari 打开本安装页面。</li>
+        <li>点击“安装到 iPhone”。</li>
+        <li>Safari 下载描述文件。</li>
+        <li>打开“设置”。</li>
+        <li>点击“已下载描述文件”。</li>
+        <li>点击右上角“安装”。</li>
+        <li>返回主屏幕。</li>
+        <li>点击“媒体提取器”。</li>
+      </ol>
+      <h2>安全说明</h2>
+      <ul>
+        <li>描述文件只添加本站的主屏幕网页图标。</li>
+        <li>不会获取照片、通讯录、相机、定位或设备管理权限。</li>
+        <li>可在“设置 → 通用 → VPN 与设备管理”中查看或移除。</li>
+        <li>删除描述文件后，对应 Web Clip 图标可能会被移除。</li>
+        <li>未签名描述文件可能显示来源警告，个人测试不需要 Apple Developer 账号。</li>
+      </ul>
+      <h2>不安装描述文件的备用方式</h2>
+      <p>在 Safari 打开本站，点击分享按钮，再选择“添加到主屏幕”。</p>
+    </section>
+  </main>
+</body>
+</html>

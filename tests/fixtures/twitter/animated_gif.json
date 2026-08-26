@@ -1,0 +1,8 @@
+{
+  "id": "3234567890123456789",
+  "title": "Loop",
+  "media_type": "animated_gif",
+  "formats": [
+    {"format_id": "gif-mp4", "url": "https://video.twimg.com/tweet_video/loop.mp4", "ext": "mp4", "protocol": "https", "height": 480, "vcodec": "avc1", "acodec": "none"}
+  ]
+}

@@ -1,0 +1,13 @@
+{
+  "id": "1234567890123456789",
+  "title": "Single X video",
+  "description": "Public post text",
+  "uploader": "example",
+  "thumbnail": "https://pbs.twimg.com/ext_tw_video_thumb/123/pu/img/cover.jpg",
+  "formats": [
+    {"format_id": "hls", "url": "https://video.twimg.com/ext_tw_video/123/pu/pl/master.m3u8", "ext": "m3u8", "protocol": "m3u8_native", "vcodec": "avc1.640028", "acodec": "mp4a.40.2"},
+    {"format_id": "video-only", "url": "https://video.twimg.com/ext_tw_video/123/pu/vid/1920x1080/video-only.mp4", "ext": "mp4", "protocol": "https", "height": 1080, "vcodec": "avc1.640028", "acodec": "none"},
+    {"format_id": "720", "url": "https://video.twimg.com/ext_tw_video/123/pu/vid/1280x720/a.mp4", "ext": "mp4", "protocol": "https", "width": 1280, "height": 720, "tbr": 2100, "vcodec": "avc1.64001f", "acodec": "mp4a.40.2"},
+    {"format_id": "1080", "url": "https://video.twimg.com/ext_tw_video/123/pu/vid/1920x1080/b.mp4", "ext": "mp4", "protocol": "https", "width": 1920, "height": 1080, "tbr": 4200, "filesize": 12345678, "vcodec": "avc1.640028", "acodec": "mp4a.40.2"}
+  ]
+}

@@ -1,0 +1,7 @@
+{
+  "id": "5234567890123456789",
+  "title": "HLS only",
+  "formats": [
+    {"format_id": "hls", "url": "https://video.twimg.com/ext_tw_video/hls/pu/pl/master.m3u8", "ext": "m3u8", "protocol": "m3u8_native", "vcodec": "avc1", "acodec": "mp4a"}
+  ]
+}

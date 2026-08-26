@@ -1,0 +1,27 @@
+services:
+  media-extractor:
+    build: .
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      GUNICORN_BIND: 0.0.0.0:8000
+      APP_DATA_DIR: /data/media-extractor
+      APP_TEMP_DIR: /data/media-extractor/tmp
+      APP_CACHE_DIR: /data/media-extractor/cache
+      APP_DOWNLOAD_DIR: /data/media-extractor/library
+      IOS_PHOTO_TEMP_DIR: /data/media-extractor/ios-photo-tmp
+      APP_LOG_DIR: /data/media-extractor/logs
+    volumes:
+      - media-extractor-data:/data/media-extractor
+    ports:
+      - "127.0.0.1:8000:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=5)"]
+      interval: 30s
+      timeout: 6s
+      retries: 3
+      start_period: 15s
+
+volumes:
+  media-extractor-data:

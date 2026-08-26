@@ -1,0 +1,12 @@
+[Unit]
+Description=Run Media Extractor temporary-file cleanup every six hours
+
+[Timer]
+OnBootSec=15min
+OnUnitActiveSec=6h
+Persistent=true
+RandomizedDelaySec=5min
+Unit=media-extractor-cleanup.service
+
+[Install]
+WantedBy=timers.target

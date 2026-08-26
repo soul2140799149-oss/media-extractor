@@ -1,0 +1,77 @@
+# Local secrets and credentials
+.env
+.env.*
+!.env.example
+cookies.txt
+cookies/
+*cookie*.txt
+*cookie*.json
+secrets.json
+*.pem
+*.key
+*.crt
+*.cer
+*.der
+*.p8
+*.p12
+*.pfx
+*.mobileprovision
+*.provisionprofile
+AuthKey_*
+SideStore/
+LiveContainer/
+
+# Python environments, caches, builds and tests
+.venv/
+.service-venv/
+venv/
+env/
+**/__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+.pytest_cache/
+.coverage
+.coverage.*
+htmlcov/
+build/
+dist/
+*.egg-info/
+
+# Application runtime data
+.runtime/
+downloads/*
+!downloads/.gitkeep
+output/
+outputs/
+temp/
+tmp/
+cache/
+logs/
+ios-photo-tmp/
+debug/
+*.log
+*.part
+*.download
+*.db
+*.sqlite
+*.sqlite3
+
+# Generated profiles; keep the reviewed source template
+*.mobileconfig
+!mobileconfig/template.mobileconfig
+
+# JavaScript tooling and editor files
+node_modules/
+.build/
+.swiftpm/
+DerivedData/
+*.xcuserstate
+xcuserdata/
+.vscode/
+.idea/
+
+# Operating-system metadata
+.DS_Store
+Thumbs.db
+desktop.ini
