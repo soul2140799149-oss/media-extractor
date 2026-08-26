@@ -1,0 +1,149 @@
+import Foundation
+
+public enum URLPurpose: String, Codable, Hashable, Sendable {
+    case page
+    case image
+    case video
+    case download
+}
+
+public struct URLSafetyPolicy: Sendable {
+    public static let mediaRoots: [Platform: Set<String>] = [
+        .douyin: [
+            "douyin.com", "aweme.snssdk.com", "douyinpic.com", "douyinvod.com",
+            "idouyinvod.com", "douyincdn.com", "zjcdn.com",
+        ],
+        .xiaohongshu: ["xhscdn.com", "rednotecdn.com", "xiaohongshu.com"],
+        .twitter: ["video.twimg.com", "pbs.twimg.com"],
+    ]
+
+    private let router: PlatformRouter
+
+    public init(router: PlatformRouter = .init()) {
+        self.router = router
+    }
+
+    public func validate(
+        _ input: URL,
+        purpose: URLPurpose,
+        platform: Platform? = nil
+    ) throws -> URL {
+        guard var components = URLComponents(url: input, resolvingAgainstBaseURL: false),
+              let scheme = components.scheme?.lowercased(),
+              scheme == "http" || scheme == "https",
+              !PlatformRouter.normalizedHost(input).isEmpty
+        else {
+            throw MediaError.invalidURL("只允许带有效域名的 http 或 https 链接。")
+        }
+        guard components.user == nil, components.password == nil else {
+            throw MediaError.invalidURL("链接中不能包含用户名或密码。")
+        }
+        guard components.port == nil || components.port == 80 || components.port == 443 else {
+            throw MediaError.invalidURL("链接使用了不允许的端口。")
+        }
+
+        let host = PlatformRouter.normalizedHost(input)
+        if purpose == .page {
+            let identified = try router.identify(input)
+            if let platform, identified != platform {
+                throw MediaError.redirectFailed("分享链接跳转到了其他平台或非预期域名。")
+            }
+            if identified == .twitter, !Self.isTwitterStatusURL(input) {
+                throw MediaError.invalidURL("只支持 X/Twitter 的公开帖子链接。")
+            }
+            if identified == .xiaohongshu,
+               let fragment = components.fragment,
+               let token = Self.securityToken(from: fragment),
+               !Self.hasSecurityToken(components.queryItems ?? []) {
+                var items = components.queryItems ?? []
+                items.append(URLQueryItem(name: token.name, value: token.value))
+                components.queryItems = items
+            }
+        } else {
+            guard let platform,
+                  let roots = Self.mediaRoots[platform],
+                  PlatformRouter.hostMatches(host, roots: roots)
+            else {
+                throw MediaError.invalidURL("媒体地址不属于允许的官方 CDN。")
+            }
+        }
+        components.scheme = scheme
+        components.fragment = nil
+        guard let clean = components.url else {
+            throw MediaError.invalidURL("链接格式无效。")
+        }
+        return clean
+    }
+
+    public func redirectTarget(
+        currentURL: URL,
+        location: String,
+        purpose: URLPurpose,
+        platform: Platform?
+    ) throws -> URL {
+        guard !location.isEmpty,
+              let target = URL(string: location, relativeTo: currentURL)?.absoluteURL
+        else {
+            throw MediaError.redirectFailed("远程服务器返回了无效重定向。")
+        }
+        let carried = platform == .xiaohongshu
+            ? Self.carryXiaohongshuSecurityToken(from: currentURL, to: target)
+            : target
+        return try validate(carried, purpose: purpose, platform: platform)
+    }
+
+    public static func xiaohongshuRedirectPathTarget(_ input: URL) -> URL? {
+        guard PlatformRouter.hostMatches(PlatformRouter.normalizedHost(input), roots: PlatformRouter.xiaohongshuPageRoots),
+              input.path.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "/")) == "404",
+              let components = URLComponents(url: input, resolvingAgainstBaseURL: false),
+              let raw = components.queryItems?.first(where: { $0.name.lowercased() == "redirectpath" })?.value,
+              !raw.isEmpty
+        else { return nil }
+        var decoded = raw
+        for _ in 0..<2 {
+            let next = decoded.removingPercentEncoding ?? decoded
+            if next == decoded { break }
+            decoded = next
+        }
+        return URL(string: decoded, relativeTo: input)?.absoluteURL
+    }
+
+    public static func isXiaohongshuShortlink(_ url: URL) -> Bool {
+        let host = PlatformRouter.normalizedHost(url)
+        let roots: Set<String> = ["xhslink.com", "xhslink.cn"]
+        return PlatformRouter.hostMatches(host, roots: roots) && !url.path.trimmingCharacters(in: CharacterSet(charactersIn: "/")).isEmpty
+    }
+
+    public static func isTwitterStatusURL(_ url: URL) -> Bool {
+        let parts = url.path.split(separator: "/", omittingEmptySubsequences: true)
+        return parts.count >= 3
+            && parts[1].lowercased() == "status"
+            && !parts[0].isEmpty
+            && parts[2].allSatisfy { $0.isNumber }
+    }
+
+    private static func carryXiaohongshuSecurityToken(from source: URL, to target: URL) -> URL {
+        guard var targetComponents = URLComponents(url: target, resolvingAgainstBaseURL: false),
+              !hasSecurityToken(targetComponents.queryItems ?? []),
+              let sourceComponents = URLComponents(url: source, resolvingAgainstBaseURL: false)
+        else { return target }
+        let queryToken = (sourceComponents.queryItems ?? []).first { $0.name.lowercased() == "xsec_token" }
+        let fragmentToken = sourceComponents.fragment.flatMap(securityToken(from:))
+        guard let token = queryToken ?? fragmentToken else { return target }
+        var items = targetComponents.queryItems ?? []
+        items.append(token)
+        targetComponents.queryItems = items
+        return targetComponents.url ?? target
+    }
+
+    private static func securityToken(from fragment: String) -> URLQueryItem? {
+        let query = fragment.split(separator: "?", maxSplits: 1).last.map(String.init) ?? fragment
+        var components = URLComponents()
+        components.query = query.trimmingCharacters(in: CharacterSet(charactersIn: "#?"))
+        return components.queryItems?.first { $0.name.lowercased() == "xsec_token" }
+    }
+
+    private static func hasSecurityToken(_ items: [URLQueryItem]) -> Bool {
+        items.contains { $0.name.lowercased() == "xsec_token" }
+    }
+}
