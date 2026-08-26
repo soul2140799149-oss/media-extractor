@@ -23,7 +23,7 @@ public actor VideoDownloader {
     ) async throws -> CandidateResolution<DownloadedVideo, VideoVariant> {
         let count = variants.count
         return try await resolver.resolve(variants) { candidate, candidateIndex in
-            let downloaded = try await client.download(
+            let downloaded = try await self.client.download(
                 HTTPRequest(
                     url: candidate.url,
                     headers: candidate.headers,
@@ -43,7 +43,7 @@ public actor VideoDownloader {
                 }
             )
             do {
-                try validator.validateVideoFile(downloaded.fileURL, contentType: downloaded.contentType)
+                try self.validator.validateVideoFile(downloaded.fileURL, contentType: downloaded.contentType)
                 let lowerType = downloaded.contentType?.lowercased()
                 if downloaded.finalURL.pathExtension.lowercased() == "m3u8"
                     || lowerType == "application/vnd.apple.mpegurl"

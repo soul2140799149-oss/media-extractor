@@ -21,7 +21,7 @@ public actor ImageDownloader {
         maximumBytes: Int = 100 * 1024 * 1024
     ) async throws -> CandidateResolution<DownloadedImage, ImageCandidate> {
         try await resolver.resolve(candidates) { candidate, _ in
-            let response = try await client.send(
+            let response = try await self.client.send(
                 HTTPRequest(
                     url: candidate.url,
                     headers: candidate.headers,
@@ -31,7 +31,7 @@ public actor ImageDownloader {
                     maximumRedirects: 5
                 )
             )
-            try validator.validateImage(data: response.body, contentType: response.contentType)
+            try self.validator.validateImage(data: response.body, contentType: response.contentType)
             return DownloadedImage(
                 data: response.body,
                 contentType: response.contentType,

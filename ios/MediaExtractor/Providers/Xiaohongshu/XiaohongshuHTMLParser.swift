@@ -61,7 +61,8 @@ struct XiaohongshuHTMLParser {
         if !maps.isEmpty {
             if let targetNoteID {
                 for map in maps {
-                    if let direct = unwrapNote(map[targetNoteID]),
+                    if let raw = map[targetNoteID],
+                       let direct = unwrapNote(raw),
                        Self.noteID(from: direct) == nil || Self.noteID(from: direct) == targetNoteID {
                         return (direct, true)
                     }
