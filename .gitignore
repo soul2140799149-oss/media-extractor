@@ -7,6 +7,21 @@ cookies/
 *cookie*.txt
 *cookie*.json
 secrets.json
+.netrc
+.auth/
+.credentials/
+credentials/
+temp-auth/
+*.token
+*.secret
+*.secrets
+*.credentials
+*.session
+*.password
+*.keychain
+*.keychain-db
+*.jks
+*.keystore
 *.pem
 *.key
 *.crt
@@ -41,7 +56,6 @@ dist/
 # Application runtime data
 .runtime/
 downloads/*
-!downloads/.gitkeep
 output/
 outputs/
 temp/
