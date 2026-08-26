@@ -274,7 +274,7 @@ final class ExtractorViewModel: ObservableObject {
         activeOperation?.cancel()
         let generation = UUID()
         operationGeneration = generation
-        activeOperation = Task { [weak self] in
+        activeOperation = Task { @MainActor [weak self] in
             guard let self, let result, result.images.indices.contains(selectedImageIndex) else { return }
             isLoading = true
             errorMessage = nil
@@ -318,7 +318,7 @@ final class ExtractorViewModel: ObservableObject {
         activeOperation?.cancel()
         let generation = UUID()
         operationGeneration = generation
-        activeOperation = Task { [weak self] in
+        activeOperation = Task { @MainActor [weak self] in
             guard let self, let result else { return }
             isLoading = true
             errorMessage = nil
@@ -393,7 +393,7 @@ final class ExtractorViewModel: ObservableObject {
         activeOperation?.cancel()
         let generation = UUID()
         operationGeneration = generation
-        activeOperation = Task { [weak self] in
+        activeOperation = Task { @MainActor [weak self] in
             guard let self, let result, let video = result.videos.first else { return }
             isLoading = true
             errorMessage = nil
@@ -406,16 +406,22 @@ final class ExtractorViewModel: ObservableObject {
                 let extractor = environment.extractor
                 let refreshSource = sourceText
                 let refreshRequestID = result.debug.requestID
-                let refresh: (@Sendable () async throws -> [VideoVariant])? = result.platform == .douyin ? {
-                    let refreshed = try await extractor.extract(
-                        from: refreshSource,
-                        requestID: refreshRequestID
-                    )
-                    guard let refreshedVideo = refreshed.videos.first else { return [] }
-                    return refreshedVideo.downloadVariants.isEmpty
-                        ? refreshedVideo.variants
-                        : refreshedVideo.downloadVariants
-                } : nil
+                let refresh: (@Sendable () async throws -> [VideoVariant])?
+                if result.platform == .douyin {
+                    refresh = {
+                        let refreshed = try await extractor.extract(
+                            from: refreshSource,
+                            requestID: refreshRequestID
+                        )
+                        guard let refreshedVideo = refreshed.videos.first else { return [] }
+                        if refreshedVideo.downloadVariants.isEmpty {
+                            return refreshedVideo.variants
+                        }
+                        return refreshedVideo.downloadVariants
+                    }
+                } else {
+                    refresh = nil
+                }
                 let resolution = try await environment.videoDownloader.download(
                     variants: candidates,
                     platform: result.platform,
