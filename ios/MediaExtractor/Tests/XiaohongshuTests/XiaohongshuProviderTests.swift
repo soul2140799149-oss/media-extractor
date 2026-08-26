@@ -20,19 +20,78 @@ private func xhsHTML(_ state: Any) throws -> String {
 }
 
 private actor XHSPageTransport: HTTPTransport {
-    private var bodies: [Data]
+    private var responses: [(Int, [String: String], Data)]
     private(set) var requests: [URLRequest] = []
 
-    init(bodies: [Data]) { self.bodies = bodies }
+    init(bodies: [Data]) { self.responses = bodies.map { (200, ["Content-Type": "text/html"], $0) } }
+
+    init(responses: [(Int, [String: String], Data)]) { self.responses = responses }
 
     func data(for request: URLRequest, maximumBytes: Int) async throws -> (Data, HTTPURLResponse) {
         requests.append(request)
-        let body = bodies.removeFirst()
-        return (body, HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "text/html"])!)
+        let response = responses.removeFirst()
+        return (response.2, HTTPURLResponse(url: request.url!, statusCode: response.0, httpVersion: "HTTP/1.1", headerFields: response.1)!)
     }
 
     func download(for request: URLRequest, maximumBytes: Int, progress: @escaping @Sendable (Int64, Int64?) -> Void) async throws -> (URL, HTTPURLResponse) {
         throw NetworkError.invalidResponse
+    }
+}
+
+@Test(arguments: ["a", "m", "o", "anything-nonempty"])
+func acceptsEveryOfficialXHSShortlinkPath(path: String) {
+    #expect(URLSafetyPolicy.isXiaohongshuShortlink(URL(string: "https://www.xhslink.com/\(path)/AbC")!))
+}
+
+@Test func preservesCompleteContextualQueryWithoutReencodingTokenPadding() throws {
+    let raw = "https://www.xiaohongshu.com/explore/wanted?xsec_token=FAKE_TOKEN_PADDING=&xsec_source=pc_share&app_platform=ios&type=normal"
+    let result = try URLSafetyPolicy().validate(URL(string: raw)!, purpose: .page, platform: .xiaohongshu)
+    #expect(result.absoluteString == raw)
+}
+
+@Test func redirectCarriesTokenAndSourceWithoutDroppingOtherTargetQuery() throws {
+    let current = URL(string: "https://www.xiaohongshu.com/explore/wanted?xsec_token=FAKE_TOKEN_PADDING=&xsec_source=pc_share")!
+    let target = try URLSafetyPolicy().redirectTarget(
+        currentURL: current,
+        location: "/explore/wanted?app_platform=ios&type=normal",
+        purpose: .page,
+        platform: .xiaohongshu
+    )
+    #expect(target.absoluteString.contains("app_platform=ios&type=normal"))
+    #expect(target.absoluteString.contains("xsec_token=FAKE_TOKEN_PADDING="))
+    #expect(target.absoluteString.contains("xsec_source=pc_share"))
+}
+
+@Test func shortlinkSecurityContextRefreshUsesNewFullURLOnce() async throws {
+    let note: [String: Any] = [
+        "noteId": "wanted", "title": "fresh context",
+        "imageList": [["url": "https://sns-webpic-qc.xhscdn.com/a"]],
+    ]
+    let valid = try xhsHTML(["note": ["noteDetailMap": ["wanted": ["note": note]]]])
+    let old = "https://www.xiaohongshu.com/404/sec_old?xsec_token=FAKE_OLD_TOKEN=&xsec_source=pc_share"
+    let fresh = "https://www.xiaohongshu.com/explore/wanted?xsec_token=FAKE_NEW_TOKEN=&xsec_source=pc_share"
+    let transport = XHSPageTransport(responses: [
+        (302, ["Location": old, "Content-Type": "text/html"], Data()),
+        (200, ["Content-Type": "text/html"], Data("SECURITY_BLOCK".utf8)),
+        (302, ["Location": fresh, "Content-Type": "text/html"], Data()),
+        (200, ["Content-Type": "text/html"], Data(valid.utf8)),
+    ])
+    let client = HTTPClient(transport: transport, retryPolicy: .init(maximumAttempts: 1, baseDelay: 0))
+    let short = URL(string: "https://xhslink.com/m/FAKE_SHORT")!
+    let result = try await XiaohongshuProvider(client: client).parse(sourceText: short.absoluteString, sourceURL: short)
+    #expect(result.images.count == 1)
+    #expect(result.resolvedURL.absoluteString == fresh)
+    #expect(result.metadata["xhsContextRefreshCount"] == "1")
+    #expect(await transport.requests.count == 4)
+}
+
+@Test func securityPageIsNotReportedAsMissingMedia() throws {
+    let url = URL(string: "https://www.xiaohongshu.com/404/sec_fake?xsec_token=FAKE_TOKEN")!
+    let page = XiaohongshuHTMLParser().parse(html: "SECURITY_BLOCK", pageURL: url)
+    #expect(page.securityState == .redirect)
+    let response = HTTPResponse(finalURL: url, statusCode: 200, headers: [:], body: Data())
+    #expect(throws: MediaError.self) {
+        try XiaohongshuMapper().map(page: page, sourceURL: url, response: response)
     }
 }
 

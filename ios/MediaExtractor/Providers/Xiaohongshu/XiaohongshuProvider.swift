@@ -43,16 +43,30 @@ public struct XiaohongshuProvider: MediaProvider {
                 referer: URL(string: "https://www.xiaohongshu.com/")!,
                 phase: "page"
             )
-            var page = parser.parse(html: response.text(), pageURL: response.finalURL)
-            let initialPageAttempts = await recorder.snapshot().filter { $0.phase == "page" }.count
-            if page.stateCount == 0, initialPageAttempts < 3 {
+            var context = XHSContext(originalInputURL: sourceURL, redirectedURL: response.finalURL)
+            var page = parser.parse(html: response.text(), pageURL: response.finalURL, context: context)
+            var contextRefreshCount = 0
+
+            if URLSafetyPolicy.isXiaohongshuShortlink(sourceURL), isContextFailure(page) {
+                response = try await loadPage(
+                    sourceURL,
+                    referer: URL(string: "https://www.xiaohongshu.com/")!,
+                    phase: "context_refresh",
+                    bypassCache: true
+                )
+                contextRefreshCount = 1
+                context = XHSContext(originalInputURL: sourceURL, redirectedURL: response.finalURL)
+                page = parser.parse(html: response.text(), pageURL: response.finalURL, context: context)
+            } else if page.stateCount == 0 {
                 response = try await loadPage(
                     response.finalURL,
                     referer: response.finalURL,
                     phase: "page_state_refresh",
                     bypassCache: true
                 )
-                page = parser.parse(html: response.text(), pageURL: response.finalURL)
+                contextRefreshCount = 1
+                context = XHSContext(originalInputURL: sourceURL, redirectedURL: response.finalURL)
+                page = parser.parse(html: response.text(), pageURL: response.finalURL, context: context)
             }
             if URLSafetyPolicy.isXiaohongshuShortlink(sourceURL),
                URLSafetyPolicy.isXiaohongshuShortlink(response.finalURL),
@@ -75,7 +89,8 @@ public struct XiaohongshuProvider: MediaProvider {
                     referer: response.finalURL,
                     phase: "embedded_note_page"
                 )
-                page = parser.parse(html: response.text(), pageURL: response.finalURL)
+                context = XHSContext(originalInputURL: sourceURL, redirectedURL: response.finalURL)
+                page = parser.parse(html: response.text(), pageURL: response.finalURL, context: context)
                 let embeddedAttempts = await recorder.snapshot().filter { $0.phase == "embedded_note_page" }.count
                 if page.stateCount == 0, embeddedAttempts < 3 {
                     response = try await loadPage(
@@ -84,8 +99,12 @@ public struct XiaohongshuProvider: MediaProvider {
                         phase: "embedded_state_refresh",
                         bypassCache: true
                     )
-                    page = parser.parse(html: response.text(), pageURL: response.finalURL)
+                    context = XHSContext(originalInputURL: sourceURL, redirectedURL: response.finalURL)
+                    page = parser.parse(html: response.text(), pageURL: response.finalURL, context: context)
                 }
+            }
+            if page.securityState != .none {
+                throw MediaError.webFallbackRequired("小红书分享上下文已进入安全验证页，请使用浏览器回退正常完成验证后再解析。")
             }
             if page.targetNoteID == nil,
                !URLSafetyPolicy.isXiaohongshuShortlink(response.finalURL) {
@@ -94,6 +113,7 @@ public struct XiaohongshuProvider: MediaProvider {
             var result = try mapper.map(page: page, sourceURL: sourceURL, response: response)
             result.debug.requestID = requestID
             result.debug.attempts = await recorder.snapshot()
+            result.metadata["xhsContextRefreshCount"] = String(contextRefreshCount)
             return result
         } catch {
             throw ProviderParsing.mapNetworkError(error)
@@ -105,7 +125,11 @@ public struct XiaohongshuProvider: MediaProvider {
         sourceURL: URL,
         resolvedURL: URL
     ) throws -> MediaResult {
-        let page = parser.parse(html: html, pageURL: resolvedURL)
+        let context = XHSContext(originalInputURL: sourceURL, redirectedURL: resolvedURL)
+        let page = parser.parse(html: html, pageURL: resolvedURL, context: context)
+        if page.securityState != .none {
+            throw MediaError.webFallbackRequired("当前 WebKit 页面仍是小红书安全验证页；应用不会自动绕过验证。")
+        }
         let response = HTTPResponse(
             finalURL: resolvedURL,
             statusCode: 200,
@@ -113,5 +137,9 @@ public struct XiaohongshuProvider: MediaProvider {
             body: Data(html.utf8)
         )
         return try mapper.map(page: page, sourceURL: sourceURL, response: response)
+    }
+
+    private func isContextFailure(_ page: XiaohongshuParsedPage) -> Bool {
+        page.securityState != .none || page.stateCount == 0 || page.note == nil
     }
 }

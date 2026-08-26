@@ -1,9 +1,11 @@
 import Foundation
 
 struct XiaohongshuHTMLParser {
-    func parse(html: String, pageURL: URL) -> XiaohongshuParsedPage {
+    func parse(html: String, pageURL: URL, context suppliedContext: XHSContext? = nil) -> XiaohongshuParsedPage {
+        let context = suppliedContext ?? XHSContext(originalInputURL: pageURL, redirectedURL: pageURL)
+        let security = securityState(html: html, pageURL: pageURL)
         let states = embeddedStates(in: html)
-        let target = Self.noteID(from: pageURL)
+        let target = context.noteID ?? Self.noteID(from: pageURL)
         var sawMap = false
         for state in states {
             let match = findNote(in: state.value, targetNoteID: target)
@@ -19,7 +21,9 @@ struct XiaohongshuHTMLParser {
                     stateCount: states.count,
                     targetNoteID: target,
                     sawNoteMap: sawMap,
-                    suspectedDiscovery: pageURL.path.lowercased().contains("/discovery/")
+                    suspectedDiscovery: pageURL.path.lowercased().contains("/discovery/"),
+                    securityState: security,
+                    context: context
                 )
             }
         }
@@ -30,8 +34,24 @@ struct XiaohongshuHTMLParser {
             stateCount: states.count,
             targetNoteID: target,
             sawNoteMap: sawMap,
-            suspectedDiscovery: pageURL.path.lowercased().contains("/discovery/")
+            suspectedDiscovery: pageURL.path.lowercased().contains("/discovery/"),
+            securityState: security,
+            context: context
         )
+    }
+
+    func securityState(html: String, pageURL: URL) -> XiaohongshuSecurityState {
+        let path = pageURL.path.lowercased()
+        if path == "/404" || path.hasPrefix("/404/sec_") { return .redirect }
+        let lower = html.lowercased()
+        let markers = ["security_block", "xhs_sec_server", "安全验证", "访问异常", "当前笔记暂时无法浏览"]
+        if markers.contains(where: { lower.contains($0) }) { return .blockedBody }
+        if html.utf8.count < 2_048,
+           !lower.contains("__initial_state__"),
+           (lower.contains("captcha") || lower.contains("verify") || lower.contains("安全")) {
+            return .emptyShell
+        }
+        return .none
     }
 
     func embeddedStates(in html: String) -> [(name: String, value: Any)] {

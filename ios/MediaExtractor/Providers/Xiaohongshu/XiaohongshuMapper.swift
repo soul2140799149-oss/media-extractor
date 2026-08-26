@@ -13,6 +13,9 @@ struct XiaohongshuMapper {
         sourceURL: URL,
         response: HTTPResponse
     ) throws -> MediaResult {
+        if page.securityState != .none {
+            throw MediaError.webFallbackRequired("小红书页面返回了安全验证状态，未将其误判为没有媒体。")
+        }
         guard let note = page.note else {
             if page.stateCount == 0 { throw MediaError.parse("未找到小红书页面的结构化状态数据，请稍后重试。") }
             if page.targetNoteID != nil, page.sawNoteMap {
@@ -51,7 +54,15 @@ struct XiaohongshuMapper {
             images: images,
             videos: video.map { [$0] } ?? [],
             livePhotos: livePhotos,
-            metadata: ["contentID": page.targetNoteID ?? ""],
+            metadata: [
+                "contentID": page.targetNoteID ?? "",
+                "xhsSourceKind": page.context.sourceKind.rawValue,
+                "xhsHasToken": String(page.context.xsecToken != nil),
+                "xhsSource": page.context.xsecSource ?? "",
+                "xhsFinalHost": PlatformRouter.normalizedHost(response.finalURL),
+                "xhsFinalPath": response.finalURL.path,
+                "xhsSecurityState": page.securityState.rawValue,
+            ],
             debug: MediaDebugInfo(
                 provider: "XiaohongshuProvider",
                 parserPath: page.parserPath,

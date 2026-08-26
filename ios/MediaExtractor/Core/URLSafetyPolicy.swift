@@ -99,13 +99,9 @@ public struct URLSafetyPolicy: Sendable {
               let raw = components.queryItems?.first(where: { $0.name.lowercased() == "redirectpath" })?.value,
               !raw.isEmpty
         else { return nil }
-        var decoded = raw
-        for _ in 0..<2 {
-            let next = decoded.removingPercentEncoding ?? decoded
-            if next == decoded { break }
-            decoded = next
-        }
-        return URL(string: decoded, relativeTo: input)?.absoluteURL
+        // URLComponents has already decoded the redirectPath query value once.
+        // Decoding it again can corrupt an encoded xsec token or nested query.
+        return URL(string: raw, relativeTo: input)?.absoluteURL
     }
 
     public static func isXiaohongshuShortlink(_ url: URL) -> Bool {
@@ -127,13 +123,31 @@ public struct URLSafetyPolicy: Sendable {
               !hasSecurityToken(targetComponents.queryItems ?? []),
               let sourceComponents = URLComponents(url: source, resolvingAgainstBaseURL: false)
         else { return target }
-        let queryToken = (sourceComponents.queryItems ?? []).first { $0.name.lowercased() == "xsec_token" }
-        let fragmentToken = sourceComponents.fragment.flatMap(securityToken(from:))
-        guard let token = queryToken ?? fragmentToken else { return target }
+
+        // Copy the original percent-encoded xsec items byte-for-byte. Rebuilding
+        // them through URLQueryItem would re-encode token padding such as "=".
+        let contextualItems = rawQueryItems(sourceComponents.percentEncodedQuery).filter {
+            let name = ($0.split(separator: "=", maxSplits: 1).first.map(String.init) ?? "")
+                .removingPercentEncoding?.lowercased()
+            return name == "xsec_token" || name == "xsec_source"
+        }
+        if !contextualItems.isEmpty {
+            var existing = targetComponents.percentEncodedQuery.map { [$0] } ?? []
+            existing.append(contentsOf: contextualItems)
+            targetComponents.percentEncodedQuery = existing.joined(separator: "&")
+            return targetComponents.url ?? target
+        }
+
+        guard let fragmentToken = sourceComponents.fragment.flatMap(securityToken(from:)) else { return target }
         var items = targetComponents.queryItems ?? []
-        items.append(token)
+        items.append(fragmentToken)
         targetComponents.queryItems = items
         return targetComponents.url ?? target
+    }
+
+    private static func rawQueryItems(_ percentEncodedQuery: String?) -> [String] {
+        guard let percentEncodedQuery, !percentEncodedQuery.isEmpty else { return [] }
+        return percentEncodedQuery.split(separator: "&", omittingEmptySubsequences: false).map(String.init)
     }
 
     private static func securityToken(from fragment: String) -> URLQueryItem? {
