@@ -20,7 +20,11 @@ private actor RedirectTransport: HTTPTransport {
         return (next.2, response)
     }
 
-    func download(for request: URLRequest) async throws -> (URL, HTTPURLResponse) {
+    func download(
+        for request: URLRequest,
+        maximumBytes: Int,
+        progress: @escaping @Sendable (Int64, Int64?) -> Void
+    ) async throws -> (URL, HTTPURLResponse) {
         throw NetworkError.invalidResponse
     }
 }

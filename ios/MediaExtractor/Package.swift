@@ -25,7 +25,7 @@ let package = Package(
                 "project.yml",
                 "README.md",
             ],
-            sources: ["Models", "Core", "Network", "Providers"],
+            sources: ["Models", "Core", "Network", "Providers", "Media"],
             swiftSettings: [.swiftLanguageMode(.v5)]
         ),
         .testTarget(

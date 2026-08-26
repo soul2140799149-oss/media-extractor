@@ -2,7 +2,39 @@
 
 public protocol HTTPTransport: Sendable {
     func data(for request: URLRequest, maximumBytes: Int) async throws -> (Data, HTTPURLResponse)
-    func download(for request: URLRequest) async throws -> (URL, HTTPURLResponse)
+    func download(
+        for request: URLRequest,
+        maximumBytes: Int,
+        progress: @escaping @Sendable (Int64, Int64?) -> Void
+    ) async throws -> (URL, HTTPURLResponse)
+}
+
+private final class DownloadOperationBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var task: URLSessionDownloadTask?
+    private var progressTask: Task<Void, Never>?
+
+    func store(task: URLSessionDownloadTask, progressTask: Task<Void, Never>) {
+        lock.lock()
+        self.task = task
+        self.progressTask = progressTask
+        lock.unlock()
+    }
+
+    func finish() {
+        lock.lock()
+        progressTask?.cancel()
+        progressTask = nil
+        task = nil
+        lock.unlock()
+    }
+
+    func cancel() {
+        lock.lock()
+        task?.cancel()
+        progressTask?.cancel()
+        lock.unlock()
+    }
 }
 
 private final class RedirectBlockingDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
@@ -48,10 +80,59 @@ public final class URLSessionTransport: HTTPTransport, @unchecked Sendable {
         return (data, response)
     }
 
-    public func download(for request: URLRequest) async throws -> (URL, HTTPURLResponse) {
-        let (fileURL, response) = try await session.download(for: request)
-        guard let response = response as? HTTPURLResponse else { throw NetworkError.invalidResponse }
-        return (fileURL, response)
+    public func download(
+        for request: URLRequest,
+        maximumBytes: Int,
+        progress: @escaping @Sendable (Int64, Int64?) -> Void
+    ) async throws -> (URL, HTTPURLResponse) {
+        let box = DownloadOperationBox()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                let task = session.downloadTask(with: request) { temporaryURL, rawResponse, error in
+                    box.finish()
+                    if let error {
+                        continuation.resume(throwing: error)
+                        return
+                    }
+                    guard let temporaryURL, let response = rawResponse as? HTTPURLResponse else {
+                        continuation.resume(throwing: NetworkError.invalidResponse)
+                        return
+                    }
+                    do {
+                        let values = try temporaryURL.resourceValues(forKeys: [.fileSizeKey])
+                        if let size = values.fileSize, size > maximumBytes {
+                            throw NetworkError.responseTooLarge(maximumBytes)
+                        }
+                        let directory = FileManager.default.temporaryDirectory
+                            .appendingPathComponent("MediaExtractorTransport", isDirectory: true)
+                        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+                        let stableURL = directory.appendingPathComponent(UUID().uuidString + ".download")
+                        try FileManager.default.moveItem(at: temporaryURL, to: stableURL)
+                        continuation.resume(returning: (stableURL, response))
+                    } catch {
+                        continuation.resume(throwing: error)
+                    }
+                }
+                let progressTask = Task.detached {
+                    while !Task.isCancelled {
+                        let received = task.countOfBytesReceived
+                        let expected = task.countOfBytesExpectedToReceive > 0
+                            ? task.countOfBytesExpectedToReceive
+                            : nil
+                        progress(received, expected)
+                        if received > Int64(maximumBytes) {
+                            task.cancel()
+                            break
+                        }
+                        try? await Task.sleep(nanoseconds: 150_000_000)
+                    }
+                }
+                box.store(task: task, progressTask: progressTask)
+                task.resume()
+            }
+        } onCancel: {
+            box.cancel()
+        }
     }
 }
 
@@ -138,6 +219,60 @@ public actor HTTPClient {
         throw NetworkError.tooManyRedirects(request.maximumRedirects)
     }
 
+    public func download(
+        _ request: HTTPRequest,
+        retryPolicy: RetryPolicy? = nil,
+        progress: @escaping @Sendable (Int64, Int64?) -> Void = { _, _ in }
+    ) async throws -> HTTPDownloadedFile {
+        let policy = retryPolicy ?? defaultRetryPolicy
+        var currentURL = try safetyPolicy.validate(request.url, purpose: request.purpose, platform: request.platform)
+        var chain: [RedirectHop] = []
+        var visited: Set<String> = [currentURL.absoluteString]
+
+        for hop in 0...request.maximumRedirects {
+            try Task.checkCancellation()
+            let result = try await performDownloadRequest(
+                request,
+                url: currentURL,
+                retryPolicy: policy,
+                progress: progress
+            )
+            let status = result.response.statusCode
+            if Self.redirectStatusCodes.contains(status) {
+                try? FileManager.default.removeItem(at: result.fileURL)
+                guard hop < request.maximumRedirects else {
+                    throw NetworkError.tooManyRedirects(request.maximumRedirects)
+                }
+                guard let location = Self.header("Location", from: result.response) else {
+                    throw NetworkError.missingRedirectLocation
+                }
+                let nextURL = try safetyPolicy.redirectTarget(
+                    currentURL: currentURL,
+                    location: location,
+                    purpose: request.purpose,
+                    platform: request.platform
+                )
+                guard visited.insert(nextURL.absoluteString).inserted else { throw NetworkError.redirectLoop }
+                chain.append(.init(statusCode: status, sourceURL: currentURL, targetURL: nextURL))
+                currentURL = nextURL
+                continue
+            }
+            let contentType = Self.header("Content-Type", from: result.response)?.lowercased()
+            guard (200..<300).contains(status) else {
+                try? FileManager.default.removeItem(at: result.fileURL)
+                throw NetworkError.httpStatus(status, contentType)
+            }
+            return HTTPDownloadedFile(
+                fileURL: result.fileURL,
+                finalURL: currentURL,
+                statusCode: status,
+                headers: Self.stringHeaders(result.response),
+                redirectChain: chain
+            )
+        }
+        throw NetworkError.tooManyRedirects(request.maximumRedirects)
+    }
+
     private func performDataRequest(
         _ request: HTTPRequest,
         url: URL,
@@ -164,6 +299,52 @@ public actor HTTPClient {
             } catch is CancellationError {
                 throw NetworkError.cancelled
             } catch {
+                guard retryPolicy.shouldRetry(error: error, attempt: attempt) else {
+                    if let urlError = error as? URLError, urlError.code == .timedOut {
+                        throw NetworkError.timeout
+                    }
+                    if error is NetworkError { throw error }
+                    throw NetworkError.connection(error.localizedDescription)
+                }
+                try await Task.sleep(nanoseconds: retryPolicy.delayNanoseconds(for: attempt))
+                attempt += 1
+            }
+        }
+    }
+
+    private func performDownloadRequest(
+        _ request: HTTPRequest,
+        url: URL,
+        retryPolicy: RetryPolicy,
+        progress: @escaping @Sendable (Int64, Int64?) -> Void
+    ) async throws -> (fileURL: URL, response: HTTPURLResponse) {
+        var attempt = 1
+        while true {
+            do {
+                let urlRequest = Self.makeURLRequest(request, url: url)
+                let result = try await transport.download(
+                    for: urlRequest,
+                    maximumBytes: request.maximumBodyBytes,
+                    progress: progress
+                )
+                if retryPolicy.retryableStatusCodes.contains(result.1.statusCode),
+                   attempt < retryPolicy.maximumAttempts {
+                    try? FileManager.default.removeItem(at: result.0)
+                    let delay = retryPolicy.delayNanoseconds(
+                        for: attempt,
+                        retryAfter: Self.header("Retry-After", from: result.1)
+                    )
+                    try await Task.sleep(nanoseconds: delay)
+                    attempt += 1
+                    continue
+                }
+                return result
+            } catch is CancellationError {
+                throw NetworkError.cancelled
+            } catch {
+                if let urlError = error as? URLError, urlError.code == .cancelled {
+                    throw NetworkError.cancelled
+                }
                 guard retryPolicy.shouldRetry(error: error, attempt: attempt) else {
                     if let urlError = error as? URLError, urlError.code == .timedOut {
                         throw NetworkError.timeout

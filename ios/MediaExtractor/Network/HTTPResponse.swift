@@ -45,3 +45,30 @@ public struct HTTPResponse: Sendable {
         String(data: body, encoding: defaultEncoding) ?? String(decoding: body, as: UTF8.self)
     }
 }
+
+public struct HTTPDownloadedFile: Sendable {
+    public var fileURL: URL
+    public var finalURL: URL
+    public var statusCode: Int
+    public var headers: [String: String]
+    public var redirectChain: [RedirectHop]
+
+    public init(
+        fileURL: URL,
+        finalURL: URL,
+        statusCode: Int,
+        headers: [String: String],
+        redirectChain: [RedirectHop]
+    ) {
+        self.fileURL = fileURL
+        self.finalURL = finalURL
+        self.statusCode = statusCode
+        self.headers = headers
+        self.redirectChain = redirectChain
+    }
+
+    public var contentType: String? {
+        headers.first { $0.key.caseInsensitiveCompare("Content-Type") == .orderedSame }?
+            .value.split(separator: ";", maxSplits: 1).first.map(String.init)?.lowercased()
+    }
+}
