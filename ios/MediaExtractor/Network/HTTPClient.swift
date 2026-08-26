@@ -53,9 +53,9 @@ public final class URLSessionTransport: HTTPTransport, @unchecked Sendable {
     private let session: URLSession
     private let redirectDelegate: RedirectBlockingDelegate
 
-    public init(cookieStore: HTTPCookieStorage = .shared) {
-        let configuration = URLSessionConfiguration.default
-        configuration.httpCookieStorage = cookieStore
+    public init(cookieStore: HTTPCookieStorage? = nil) {
+        let configuration = URLSessionConfiguration.ephemeral
+        if let cookieStore { configuration.httpCookieStorage = cookieStore }
         configuration.httpShouldSetCookies = true
         configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
         configuration.urlCache = nil

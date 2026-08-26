@@ -40,4 +40,19 @@ public struct DouyinProvider: MediaProvider {
             throw ProviderParsing.mapNetworkError(error)
         }
     }
+
+    public func parseWebSnapshot(
+        html: String,
+        sourceURL: URL,
+        resolvedURL: URL
+    ) throws -> MediaResult {
+        let page = parser.parse(html: html, pageURL: resolvedURL)
+        let response = HTTPResponse(
+            finalURL: resolvedURL,
+            statusCode: 200,
+            headers: ["Content-Type": "text/html"],
+            body: Data(html.utf8)
+        )
+        return try mapper.map(page: page, sourceURL: sourceURL, response: response)
+    }
 }

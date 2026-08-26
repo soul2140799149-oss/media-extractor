@@ -1,0 +1,93 @@
+import Foundation
+import Combine
+import WebKit
+
+public struct WebPageSnapshot {
+    public var sourceURL: URL
+    public var resolvedURL: URL
+    public var html: String
+    public var cookies: [HTTPCookie]
+}
+
+@MainActor
+public final class WebViewSession: NSObject, ObservableObject, WKNavigationDelegate {
+    @Published public private(set) var isLoading = false
+    @Published public private(set) var statusText = "准备加载"
+    @Published public private(set) var currentURL: URL?
+
+    public let webView: WKWebView
+    private var sourceURL: URL?
+
+    public override init() {
+        let configuration = WKWebViewConfiguration()
+        configuration.websiteDataStore = .nonPersistent()
+        configuration.defaultWebpagePreferences.allowsContentJavaScript = true
+        self.webView = WKWebView(frame: .zero, configuration: configuration)
+        super.init()
+        webView.navigationDelegate = self
+    }
+
+    public func load(_ url: URL) {
+        sourceURL = url
+        currentURL = url
+        statusText = "正在加载平台页面"
+        isLoading = true
+        var request = URLRequest(url: url, timeoutInterval: 30)
+        request.setValue(HTTPClient.mobileSafariUserAgent, forHTTPHeaderField: "User-Agent")
+        webView.load(request)
+    }
+
+    public func snapshot() async throws -> WebPageSnapshot {
+        guard let sourceURL, let resolvedURL = webView.url else {
+            throw MediaError.webFallbackRequired("WebView 尚未完成页面加载。")
+        }
+        let value = try await webView.evaluateJavaScript("document.documentElement.outerHTML")
+        guard let html = value as? String, !html.isEmpty else {
+            throw MediaError.parse("无法读取当前 WebView 页面 DOM。")
+        }
+        let cookies = await webView.configuration.websiteDataStore.httpCookieStore.allCookies()
+        return WebPageSnapshot(
+            sourceURL: sourceURL,
+            resolvedURL: resolvedURL,
+            html: html,
+            cookies: cookies
+        )
+    }
+
+    public func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        isLoading = true
+        statusText = "页面加载中"
+    }
+
+    public func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        isLoading = false
+        currentURL = webView.url
+        statusText = "页面已加载；如有正常安全验证，请完成后再解析"
+    }
+
+    public func webView(
+        _ webView: WKWebView,
+        didFail navigation: WKNavigation!,
+        withError error: Error
+    ) {
+        isLoading = false
+        statusText = "页面加载失败：\(error.localizedDescription)"
+    }
+
+    public func webView(
+        _ webView: WKWebView,
+        didFailProvisionalNavigation navigation: WKNavigation!,
+        withError error: Error
+    ) {
+        isLoading = false
+        statusText = "页面连接失败：\(error.localizedDescription)"
+    }
+}
+
+private extension WKHTTPCookieStore {
+    func allCookies() async -> [HTTPCookie] {
+        await withCheckedContinuation { continuation in
+            getAllCookies { continuation.resume(returning: $0) }
+        }
+    }
+}
