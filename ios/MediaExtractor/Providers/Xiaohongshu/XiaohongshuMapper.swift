@@ -1,0 +1,360 @@
+import Foundation
+
+struct XiaohongshuMapper {
+    private static let resourcePrefixes = [
+        ["oss-sg", "notes_pre_post"], ["oss-sg", "spectrum"],
+        ["note_pre_post_uhdr"], ["notes_uhdr"], ["notes_pre_post"],
+        ["note_pre_post"], ["spectrum"],
+    ]
+
+    func map(
+        page: XiaohongshuParsedPage,
+        sourceURL: URL,
+        response: HTTPResponse
+    ) throws -> MediaResult {
+        guard let note = page.note else {
+            if page.stateCount == 0 { throw MediaError.parse("未找到小红书页面的结构化状态数据，请稍后重试。") }
+            if page.targetNoteID != nil, page.sawNoteMap {
+                throw MediaError.parse("页面结构化数据中的笔记 ID 与分享链接不一致，已停止解析以避免返回其他笔记。")
+            }
+            throw MediaError.parse("已找到页面状态，但没有取得目标笔记。")
+        }
+        let video = videoAsset(from: note, referer: response.finalURL)
+        let images = video == nil
+            ? imageAssets(from: note, suspectedDiscovery: page.suspectedDiscovery, referer: response.finalURL)
+            : []
+        guard !images.isEmpty || video != nil else {
+            if page.targetNoteID != nil, page.sawNoteMap {
+                throw MediaError.parse("已找到目标笔记，但没有取得可确认的图片或视频资产。")
+            }
+            throw MediaError.missingMedia
+        }
+        let livePhotos = images.compactMap { asset -> LivePhotoAsset? in
+            guard !asset.livePhotoVideoCandidates.isEmpty else { return nil }
+            return LivePhotoAsset(
+                id: "xhs-live-\(asset.index)",
+                imageIndex: asset.index,
+                resourceID: asset.resourceID,
+                imageCandidates: asset.candidates,
+                videoCandidates: asset.livePhotoVideoCandidates
+            )
+        }
+        return MediaResult(
+            platform: .xiaohongshu,
+            sourceURL: sourceURL,
+            resolvedURL: response.finalURL,
+            contentType: video == nil ? .image : .video,
+            title: page.title.isEmpty ? "未命名内容" : page.title,
+            author: nil,
+            text: page.title,
+            images: images,
+            videos: video.map { [$0] } ?? [],
+            livePhotos: livePhotos,
+            metadata: ["contentID": page.targetNoteID ?? ""],
+            debug: MediaDebugInfo(
+                provider: "XiaohongshuProvider",
+                parserPath: page.parserPath,
+                redirectChain: response.redirectChain,
+                candidateCount: images.reduce(0) { $0 + $1.candidates.count }
+                    + (video?.variants.count ?? 0),
+                httpStatus: response.statusCode
+            )
+        )
+    }
+
+    func imageAssets(from note: [String: Any], suspectedDiscovery: Bool, referer: URL) -> [ImageAsset] {
+        let container = note["imageList"] as? [Any]
+            ?? note["image_list"] as? [Any]
+            ?? note["images"] as? [Any]
+            ?? []
+        return container.enumerated().compactMap { index, image in
+            imageAsset(from: image, index: index, suspectedDiscovery: suspectedDiscovery, referer: referer)
+        }.enumerated().map { outputIndex, asset in
+            var result = asset
+            result.index = outputIndex
+            return result
+        }
+    }
+
+    func imageAsset(from value: Any, index: Int, suspectedDiscovery: Bool = false, referer: URL) -> ImageAsset? {
+        let headers = HTTPClient.defaultHeaders(referer: referer, purpose: .image)
+        guard let image = value as? [String: Any] else {
+            let candidates = ProviderParsing.mediaURLs(in: value, forceHTTPS: true).enumerated().map { order, url in
+                ImageCandidate(id: "xhs-image-\(index)-\(order)", url: url, priority: 50, headers: headers, sourceField: "imageList.item", isKnownWatermarkedSource: suspectedDiscovery)
+            }
+            return candidates.isEmpty ? nil : ImageAsset(index: index, candidates: candidates, sourceArray: "note.imageList")
+        }
+        let explicitFileID = ProviderParsing.firstText(image, keys: "fileId", "file_id")
+        var resourceID = explicitFileID
+        let width = ProviderParsing.firstInt(image, keys: "width")
+        let height = ProviderParsing.firstInt(image, keys: "height")
+        var candidates: [ImageCandidate] = []
+        if let infoList = image["infoList"] as? [Any] {
+            for rawInfo in infoList {
+                guard let info = rawInfo as? [String: Any] else { continue }
+                let scene = ProviderParsing.firstText(info, keys: "imageScene") ?? "unknown"
+                let upper = scene.uppercased()
+                let priority: Int
+                if upper.contains("ORI") || upper.contains("ORIGINAL") { priority = 5 }
+                else if upper.contains("RAW") { priority = 7 }
+                else if upper.contains("DWN") { priority = 10 }
+                else if upper.contains("DLD") { priority = 12 }
+                else if upper.contains("DFT") || upper.contains("H5_DTL") { priority = 20 }
+                else if upper.contains("PRV") { priority = 30 }
+                else { priority = 35 }
+                for (mirror, url) in ProviderParsing.mediaURLs(in: info["url"], forceHTTPS: true).enumerated() {
+                    candidates.append(ImageCandidate(
+                        id: "xhs-image-\(index)-info-\(scene)-\(mirror)",
+                        url: url,
+                        width: ProviderParsing.firstInt(info, keys: "width") ?? width,
+                        height: ProviderParsing.firstInt(info, keys: "height") ?? height,
+                        scene: scene,
+                        priority: priority,
+                        headers: headers,
+                        sourceField: "infoList.\(scene)",
+                        resourceID: resourceID,
+                        fileID: explicitFileID,
+                        dataSize: ProviderParsing.firstInt(info, keys: "fileSize", "data_size") ?? ProviderParsing.firstInt(image, keys: "fileSize"),
+                        isKnownWatermarkedSource: suspectedDiscovery || upper.contains("H5_DTL")
+                    ))
+                }
+            }
+        }
+        for (field, priority) in [("urlDefault", 40), ("urlPre", 50), ("url", 60), ("urlList", 65)] where image[field] != nil {
+            for (mirror, url) in ProviderParsing.mediaURLs(in: image[field], forceHTTPS: true).enumerated() {
+                candidates.append(ImageCandidate(
+                    id: "xhs-image-\(index)-\(field)-\(mirror)",
+                    url: url,
+                    width: width,
+                    height: height,
+                    priority: priority,
+                    headers: headers,
+                    sourceField: field,
+                    resourceID: resourceID,
+                    fileID: explicitFileID,
+                    dataSize: ProviderParsing.firstInt(image, keys: "fileSize", "data_size"),
+                    isKnownWatermarkedSource: suspectedDiscovery
+                ))
+            }
+        }
+
+        var generated: [ImageCandidate] = []
+        var seenTokens: Set<String> = []
+        var resourcePath: String?
+        for original in candidates {
+            guard let token = resourceToken(from: original.url), seenTokens.insert(token).inserted else { continue }
+            resourcePath = token
+            generated += tokenCandidates(token).enumerated().map { offset, named in
+                let priority = named.name == "token.sns-img-bd" ? 110 : named.name == "token.ci-jpeg" ? 120 : 121
+                let controlled = Self.resourcePrefixes.contains { prefix in
+                    token.split(separator: "/").map(String.init).containsConsecutive(prefix)
+                }
+                return ImageCandidate(
+                    id: "xhs-image-\(index)-generated-\(offset)",
+                    url: named.url,
+                    width: original.width,
+                    height: original.height,
+                    priority: priority,
+                    headers: headers,
+                    sourceField: named.name,
+                    resourceID: resourceID,
+                    fileID: explicitFileID,
+                    dataSize: original.dataSize,
+                    isOriginal: named.name == "token.sns-img-bd",
+                    isKnownWatermarkedSource: suspectedDiscovery && !controlled
+                )
+            }
+            break
+        }
+        if let explicitFileID, explicitFileID != resourcePath {
+            generated += tokenCandidates(explicitFileID).enumerated().map { offset, named in
+                ImageCandidate(
+                    id: "xhs-image-\(index)-fileid-\(offset)",
+                    url: named.url,
+                    width: width,
+                    height: height,
+                    priority: named.name == "token.sns-img-bd" ? 115 : 125,
+                    headers: headers,
+                    sourceField: named.name.replacingOccurrences(of: "token.", with: "file_id."),
+                    resourceID: explicitFileID,
+                    fileID: explicitFileID,
+                    isOriginal: named.name == "token.sns-img-bd"
+                )
+            }
+        }
+        resourceID = resourceID ?? ProviderParsing.firstText(image, keys: "traceId", "id", "imageId", "urlId")
+        var combined = candidates + generated
+        for candidateIndex in combined.indices { combined[candidateIndex].resourceID = resourceID }
+        combined = ProviderParsing.rankImageCandidates(combined, limit: 20)
+        guard !combined.isEmpty else { return nil }
+
+        var live: [VideoVariant] = []
+        let isLive = ProviderParsing.bool(image, keys: "livePhoto") ?? true
+        if isLive, let stream = image["stream"] as? [String: Any], let h264 = stream["h264"] as? [Any] {
+            for (entryIndex, rawEntry) in h264.enumerated() {
+                guard let entry = rawEntry as? [String: Any] else { continue }
+                let value = entry["masterUrl"] ?? entry["backupUrls"]
+                live += ProviderParsing.mediaURLs(in: value).enumerated().map { mirror, url in
+                    VideoVariant(id: "xhs-live-\(index)-\(entryIndex)-\(mirror)", url: url, codec: "h264", priority: 30, headers: HTTPClient.defaultHeaders(referer: referer, purpose: .video), sourceField: "stream.h264.masterUrl", resourceID: resourceID)
+                }
+            }
+        }
+        return ImageAsset(
+            id: "xhs-image-\(index)",
+            index: index,
+            width: width,
+            height: height,
+            resourceID: resourceID,
+            candidates: combined,
+            livePhotoVideoCandidates: ProviderParsing.rankVideoVariants(live),
+            sourceArray: "note.imageList"
+        )
+    }
+
+    func videoAsset(from note: [String: Any], referer: URL) -> VideoAsset? {
+        guard let video = note["video"] as? [String: Any],
+              let media = video["media"] as? [String: Any],
+              let stream = media["stream"] as? [String: Any]
+        else { return nil }
+        let consumer = video["consumer"] as? [String: Any]
+        let resourceID = ProviderParsing.firstText(video, keys: "videoId", "video_id", "id")
+            ?? ProviderParsing.firstText(consumer, keys: "originVideoKey")
+        let videoHeaders = HTTPClient.defaultHeaders(referer: referer, purpose: .video)
+        var preview: [VideoVariant] = []
+        var download: [VideoVariant] = []
+        let groups: [(String, Int, Int, String)] = [
+            ("h264", 10, 20, "h264"), ("origin", 20, 5, "origin"),
+            ("h265", 60, 15, "h265"), ("av1", 70, 18, "av1"), ("h266", 80, 20, "h266"),
+        ]
+        for (group, previewPriority, downloadPriority, defaultCodec) in groups {
+            for (entryIndex, entry) in streamEntries(stream[group]).enumerated() {
+                let width = ProviderParsing.firstInt(entry, keys: "width")
+                let height = ProviderParsing.firstInt(entry, keys: "height")
+                let bitrate = ProviderParsing.firstInt(entry, keys: "avgBitrate", "videoBitrate", "bitrate")
+                let dataSize = ProviderParsing.firstInt(entry, keys: "size", "data_size")
+                let quality = ProviderParsing.firstText(entry, keys: "qualityType", "streamDesc")
+                let codec = ProviderParsing.firstText(entry, keys: "videoCodec", "codec") ?? defaultCodec
+                let fields: [(String, Any?)] = [
+                    ("masterUrl", entry["masterUrl"] ?? entry["master_url"] ?? entry["url"]),
+                    ("backupUrls", entry["backupUrls"] ?? entry["backup_urls"]),
+                ]
+                for (field, value) in fields {
+                    for (mirror, url) in ProviderParsing.mediaURLs(in: value).enumerated() {
+                        let commonID = "xhs-video-\(group)-\(entryIndex)-\(field)-\(mirror)"
+                        preview.append(VideoVariant(id: commonID + "-preview", url: url, quality: quality, width: width, height: height, codec: codec, bitrate: bitrate, dataSize: dataSize, priority: previewPriority, headers: videoHeaders, sourceField: "video.media.stream.\(group).\(field)", resourceID: resourceID, progressive: url.pathExtension.lowercased() != "m3u8"))
+                        download.append(VideoVariant(id: commonID + "-download", url: url, quality: quality, width: width, height: height, codec: codec, bitrate: bitrate, dataSize: dataSize, priority: downloadPriority, headers: videoHeaders, sourceField: "video.media.stream.\(group).\(field)", resourceID: resourceID, progressive: url.pathExtension.lowercased() != "m3u8"))
+                    }
+                }
+            }
+        }
+        preview = ProviderParsing.rankVideoVariants(preview, limit: 24)
+        download = ProviderParsing.rankVideoVariants(download, limit: 24)
+        guard !preview.isEmpty else { return nil }
+        let imageHeaders = HTTPClient.defaultHeaders(referer: referer, purpose: .image)
+        var posters: [ImageCandidate] = []
+        if let image = video["image"] as? [String: Any] {
+            for (field, priority) in [("urlDefault", 10), ("url", 20)] {
+                posters += ProviderParsing.mediaURLs(in: image[field], forceHTTPS: true).enumerated().map { index, url in
+                    ImageCandidate(id: "xhs-video-poster-\(field)-\(index)", url: url, priority: priority, headers: imageHeaders, sourceField: "video.image.\(field)")
+                }
+            }
+        }
+        posters += ProviderParsing.mediaURLs(in: media["videoFirstFrame"], forceHTTPS: true).enumerated().map { index, url in
+            ImageCandidate(id: "xhs-video-first-frame-\(index)", url: url, priority: 15, headers: imageHeaders, sourceField: "video.media.videoFirstFrame")
+        }
+        if let imageList = note["imageList"] as? [Any] ?? note["image_list"] as? [Any] {
+            for (imageIndex, rawImage) in imageList.enumerated() {
+                guard let image = rawImage as? [String: Any] else { continue }
+                let before = posters.count
+                for (field, priority) in [("urlDefault", 30), ("urlPre", 40), ("url", 50)] {
+                    posters += ProviderParsing.mediaURLs(in: image[field], forceHTTPS: true).enumerated().map { index, url in
+                        ImageCandidate(id: "xhs-gallery-poster-\(imageIndex)-\(field)-\(index)", url: url, priority: priority, headers: imageHeaders, sourceField: "imageList[\(imageIndex)].\(field)")
+                    }
+                }
+                if posters.count > before { break }
+            }
+        }
+        return VideoAsset(
+            id: resourceID ?? "xiaohongshu-video",
+            duration: ProviderParsing.firstInt(video, keys: "videoDuration", "duration").map(Double.init),
+            width: preview.compactMap(\.width).max(),
+            height: preview.compactMap(\.height).max(),
+            variants: preview,
+            downloadVariants: download,
+            posterCandidates: ProviderParsing.rankImageCandidates(posters),
+            resourceID: resourceID,
+            candidateVersion: "xiaohongshu-video-v1"
+        )
+    }
+
+    func resourceToken(from url: URL) -> String? {
+        let host = PlatformRouter.normalizedHost(url)
+        guard PlatformRouter.hostMatches(host, roots: ["xiaohongshu.com", "xhscdn.com"]) else { return nil }
+        let decoded = url.path.removingPercentEncoding ?? url.path
+        let rawPath = decoded.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            .split(separator: "!", maxSplits: 1).first.map(String.init) ?? ""
+        guard safeToken(rawPath) else { return nil }
+        let parts = rawPath.split(separator: "/").map(String.init)
+        for prefix in Self.resourcePrefixes {
+            if let index = parts.firstConsecutiveIndex(of: prefix) {
+                return parts[index...].joined(separator: "/")
+            }
+        }
+        return parts.count >= 2 ? rawPath : nil
+    }
+
+    private func tokenCandidates(_ token: String) -> [(name: String, url: URL)] {
+        guard safeToken(token) else { return [] }
+        return [
+            ("token.sns-img-bd", URL(string: "https://sns-img-bd.xhscdn.com/\(token)")!),
+            ("token.ci-png", URL(string: "https://ci.xiaohongshu.com/\(token)?imageView2/format/png")!),
+            ("token.ci-jpeg", URL(string: "https://ci.xiaohongshu.com/\(token)?imageView2/format/jpeg")!),
+        ]
+    }
+
+    private func safeToken(_ token: String) -> Bool {
+        guard !token.isEmpty, !token.hasPrefix("/"), !token.hasPrefix("\\"),
+              !token.contains("\\"), !token.contains("://"),
+              !token.contains("?"), !token.contains("#")
+        else { return false }
+        return token.split(separator: "/", omittingEmptySubsequences: false).allSatisfy { !$0.isEmpty && $0 != "." && $0 != ".." }
+    }
+
+    private func streamEntries(_ value: Any?, maximumDepth: Int = 5, maximumNodes: Int = 200) -> [[String: Any]] {
+        var result: [[String: Any]] = []
+        var nodes = 0
+        func walk(_ current: Any?, depth: Int) {
+            nodes += 1
+            guard nodes <= maximumNodes, depth <= maximumDepth, let current else { return }
+            if let array = current as? [Any] {
+                for child in array { walk(child, depth: depth + 1) }
+                return
+            }
+            guard let dictionary = current as? [String: Any] else { return }
+            let mediaKeys: Set<String> = ["masterUrl", "master_url", "url", "backupUrls", "backup_urls"]
+            if !Set(dictionary.keys).isDisjoint(with: mediaKeys) {
+                result.append(dictionary)
+                return
+            }
+            for child in dictionary.values where child is [Any] || child is [String: Any] {
+                walk(child, depth: depth + 1)
+            }
+        }
+        walk(value, depth: 0)
+        return result
+    }
+}
+
+private extension Array where Element == String {
+    func firstConsecutiveIndex(of sequence: [String]) -> Int? {
+        guard !sequence.isEmpty, count >= sequence.count else { return nil }
+        for index in 0...(count - sequence.count) where Array(self[index..<(index + sequence.count)]) == sequence {
+            return index
+        }
+        return nil
+    }
+
+    func containsConsecutive(_ sequence: [String]) -> Bool {
+        firstConsecutiveIndex(of: sequence) != nil
+    }
+}

@@ -16,16 +16,7 @@ public struct URLExtractor: Sendable {
     }
 
     public func extractFirstURL(from text: String) throws -> URL {
-        let decoded = Self.decodeHTMLEntities(text)
-        let nsRange = NSRange(decoded.startIndex..<decoded.endIndex, in: decoded)
-        let candidates = Self.expression.matches(in: decoded, range: nsRange).compactMap { match -> URL? in
-            guard let range = Range(match.range, in: decoded) else { return nil }
-            var raw = String(decoded[range])
-            while let last = raw.last, Self.trailingPunctuation.contains(last) {
-                raw.removeLast()
-            }
-            return URL(string: raw)
-        }
+        let candidates = extractURLs(from: text)
         guard let first = candidates.first else {
             throw MediaError.invalidURL("没有找到 http 或 https 分享链接。")
         }
@@ -33,6 +24,19 @@ public struct URLExtractor: Sendable {
             return candidate
         }
         return first
+    }
+
+    public func extractURLs(from text: String) -> [URL] {
+        let decoded = Self.decodeHTMLEntities(text)
+        let nsRange = NSRange(decoded.startIndex..<decoded.endIndex, in: decoded)
+        return Self.expression.matches(in: decoded, range: nsRange).compactMap { match -> URL? in
+            guard let range = Range(match.range, in: decoded) else { return nil }
+            var raw = String(decoded[range])
+            while let last = raw.last, Self.trailingPunctuation.contains(last) {
+                raw.removeLast()
+            }
+            return URL(string: raw)
+        }
     }
 
     static func decodeHTMLEntities(_ text: String) -> String {

@@ -6,9 +6,12 @@ struct DouyinHTMLParser {
         let workID = Self.workID(from: pageURL)
         for state in states {
             if let item = findAweme(in: state.value, targetWorkID: workID) {
+                let itemTitle = title(from: item)
                 return DouyinParsedPage(
                     item: item,
-                    title: title(from: item),
+                    title: itemTitle.isEmpty
+                        ? ProviderParsing.metaContent(in: html, names: ["og:title", "twitter:title", "description"])
+                        : itemTitle,
                     parserPath: state.name,
                     stateCount: states.count,
                     fallbackImages: [],
