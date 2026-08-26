@@ -127,3 +127,42 @@ private actor RefreshCounter {
     let version3 = ImageAsset(id: "asset", index: 0, candidates: [candidate], candidateVersion: "3")
     #expect(await cache.value(for: version3)?.candidate.id == nil)
 }
+
+@Test func staleCleanCandidateRefreshesToCleanWithoutRequestingWatermarkedFallback() async throws {
+    let staleClean = VideoVariant(
+        id: "clean-a", url: URL(string: "https://v3.douyinvod.com/clean-a")!,
+        sourceField: "video.bit_rate[0].play_addr", watermarkRisk: .clean
+    )
+    let watermarked = VideoVariant(
+        id: "watermarked-b", url: URL(string: "https://v6.douyinvod.com/mps/logo/b")!,
+        sourceField: "video.download_addr", watermarkRisk: .watermarked
+    )
+    let freshClean = VideoVariant(
+        id: "clean-c", url: URL(string: "https://v9.douyinvod.com/clean-c")!,
+        sourceField: "video.bit_rate[0].play_addr", watermarkRisk: .clean
+    )
+    let transport = DownloadSequenceTransport(statuses: [403, 200])
+    let client = HTTPClient(transport: transport, retryPolicy: .init(maximumAttempts: 1, baseDelay: 0))
+    let result = try await VideoDownloader(client: client).download(
+        variants: [staleClean, watermarked],
+        platform: .douyin,
+        refreshMetadata: { [watermarked, freshClean] }
+    )
+    defer { try? FileManager.default.removeItem(at: result.value.fileURL) }
+    #expect(result.candidate.id == "clean-c")
+    #expect(result.metadataRefreshed)
+    #expect(await transport.URLs == [staleClean.url, freshClean.url])
+}
+
+@Test func onlyWatermarkedCandidateFailsBeforeNetworkRequest() async {
+    let watermarked = VideoVariant(
+        id: "watermarked", url: URL(string: "https://v6.douyinvod.com/mps/logo/b")!,
+        sourceField: "video.download_addr", watermarkRisk: .watermarked
+    )
+    let transport = DownloadSequenceTransport(statuses: [])
+    let client = HTTPClient(transport: transport, retryPolicy: .init(maximumAttempts: 1, baseDelay: 0))
+    await #expect(throws: MediaError.noCleanVideo) {
+        _ = try await VideoDownloader(client: client).download(variants: [watermarked], platform: .douyin)
+    }
+    #expect(await transport.URLs.isEmpty)
+}

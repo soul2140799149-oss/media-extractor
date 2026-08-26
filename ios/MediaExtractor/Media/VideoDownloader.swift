@@ -25,10 +25,14 @@ public actor VideoDownloader {
     ) async throws -> CandidateResolution<DownloadedVideo, VideoVariant> {
         let recorder = ParseTraceRecorder(requestID: requestID ?? UUID().uuidString)
         let traceID = recorder.requestID
-        let initialURLs = Set(variants.map { $0.url.absoluteString })
+        let initialCandidates = VideoCandidatePolicy.selectable(variants, platform: platform)
+        if platform == .douyin, initialCandidates.isEmpty, !variants.isEmpty {
+            throw MediaError.noCleanVideo
+        }
+        let initialURLs = Set(initialCandidates.map { $0.url.absoluteString })
         do {
             var result = try await resolve(
-                variants: variants,
+                variants: initialCandidates,
                 platform: platform,
                 requestID: traceID,
                 recorder: recorder,
@@ -44,7 +48,7 @@ public actor VideoDownloader {
                   let refreshMetadata
             else { throw error }
             try Task.checkCancellation()
-            let refreshedCandidates = try await refreshMetadata()
+            let refreshedCandidates = VideoCandidatePolicy.selectable(try await refreshMetadata(), platform: platform)
             let refreshed = refreshedCandidates.filter {
                 !initialURLs.contains($0.url.absoluteString)
             }

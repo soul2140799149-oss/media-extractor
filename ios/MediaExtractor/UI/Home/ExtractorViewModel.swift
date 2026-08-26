@@ -374,6 +374,11 @@ final class ExtractorViewModel: ObservableObject {
             return
         }
         let variant = variants[selectedVideoVariantIndex]
+        guard variant.watermarkRisk != .watermarked else {
+            player = nil
+            errorMessage = MediaError.noCleanVideo.localizedDescription
+            return
+        }
         let asset = AVURLAsset(
             url: variant.url,
             options: ["AVURLAssetHTTPHeaderFieldsKey": variant.headers]
@@ -402,7 +407,15 @@ final class ExtractorViewModel: ObservableObject {
             downloadProgress = nil
             var mediaResolved = false
             do {
-                let candidates = video.downloadVariants.isEmpty ? video.variants : video.downloadVariants
+                let baseCandidates = video.downloadVariants.isEmpty ? video.variants : video.downloadVariants
+                let selectedPreview = video.variants.indices.contains(selectedVideoVariantIndex)
+                    ? video.variants[selectedVideoVariantIndex]
+                    : nil
+                let candidates = VideoCandidatePolicy.preferredForSave(
+                    selectedPreview: selectedPreview,
+                    candidates: baseCandidates,
+                    platform: result.platform
+                )
                 let extractor = environment.extractor
                 let refreshSource = sourceText
                 let refreshRequestID = result.debug.requestID
@@ -439,8 +452,8 @@ final class ExtractorViewModel: ObservableObject {
                 defer { try? FileManager.default.removeItem(at: resolution.value.fileURL) }
                 try await environment.photoSaver.saveVideo(resolution.value)
                 guard generation == operationGeneration else { return }
-                updateDebugCandidate(
-                    resolution.candidate.sourceField,
+                updateDebugVideoCandidate(
+                    resolution.candidate,
                     failures: resolution.failures,
                     attempts: resolution.attempts,
                     metadataRefreshed: resolution.metadataRefreshed
@@ -565,6 +578,27 @@ final class ExtractorViewModel: ObservableObject {
         current.debug.currentCandidate = candidate
         current.debug.fallbackReason = failures.last?.reason
         current.debug.attempts.append(contentsOf: attempts)
+        if metadataRefreshed { current.debug.fallbackReason = "metadata_refreshed_once" }
+        result = current
+    }
+
+    private func updateDebugVideoCandidate(
+        _ candidate: VideoVariant,
+        failures: [CandidateFailure],
+        attempts: [AttemptTrace] = [],
+        metadataRefreshed: Bool = false
+    ) {
+        guard var current = result else { return }
+        current.debug.currentCandidate = candidate.sourceField
+        current.debug.fallbackReason = failures.last?.reason
+        current.debug.attempts.append(contentsOf: attempts)
+        if current.platform == .douyin {
+            current.metadata["douyinSelectedSource"] = candidate.sourceField
+            current.metadata["douyinSelectedHost"] = PlatformRouter.normalizedHost(candidate.url)
+            current.metadata["douyinWatermarkRisk"] = candidate.watermarkRisk.rawValue
+            current.metadata["douyinClassifierReason"] = candidate.classifierReason.joined(separator: ",")
+            current.metadata["douyinMetadataRefreshed"] = String(metadataRefreshed)
+        }
         if metadataRefreshed { current.debug.fallbackReason = "metadata_refreshed_once" }
         result = current
     }
