@@ -43,6 +43,7 @@ struct XiaohongshuMapper {
                 videoCandidates: asset.livePhotoVideoCandidates
             )
         }
+        let videoVariants = video?.variants ?? []
         return MediaResult(
             platform: .xiaohongshu,
             sourceURL: sourceURL,
@@ -62,6 +63,16 @@ struct XiaohongshuMapper {
                 "xhsFinalHost": PlatformRouter.normalizedHost(response.finalURL),
                 "xhsFinalPath": response.finalURL.path,
                 "xhsSecurityState": page.securityState.rawValue,
+                "xhsStateSource": page.parserPath,
+                "xhsStateCount": String(page.stateCount),
+                "xhsTargetNoteMatched": String(page.note != nil),
+                "xhsNoteType": video == nil ? "image" : "video",
+                "xhsImageCount": String(images.count),
+                "xhsH264Count": String(videoVariants.filter { $0.codec?.lowercased() == "h264" }.count),
+                "xhsH265Count": String(videoVariants.filter { $0.codec?.lowercased() == "h265" }.count),
+                "xhsAV1Count": String(videoVariants.filter { $0.codec?.lowercased() == "av1" }.count),
+                "xhsLegacyVideoKeyUsed": String(videoVariants.contains { $0.sourceField == "video.consumer.originVideoKey" }),
+                "xhsWebKitUsed": "false",
             ],
             debug: MediaDebugInfo(
                 provider: "XiaohongshuProvider",

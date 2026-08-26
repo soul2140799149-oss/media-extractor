@@ -76,6 +76,7 @@ struct DouyinMapper {
                 videoCandidates: asset.livePhotoVideoCandidates
             )
         }
+        let videoDiagnostics = videos.first?.diagnosticVariants ?? []
         return MediaResult(
             platform: .douyin,
             sourceURL: sourceURL,
@@ -87,7 +88,12 @@ struct DouyinMapper {
             images: videos.isEmpty ? images : [],
             videos: videos,
             livePhotos: videos.isEmpty ? livePhotos : [],
-            metadata: ["contentID": page.workID ?? ""],
+            metadata: [
+                "contentID": page.workID ?? "",
+                "douyinCleanCandidates": String(videoDiagnostics.filter { $0.watermarkRisk == .clean }.count),
+                "douyinUnknownCandidates": String(videoDiagnostics.filter { $0.watermarkRisk == .unknown }.count),
+                "douyinWatermarkedCandidates": String(videoDiagnostics.filter { $0.watermarkRisk == .watermarked }.count),
+            ],
             debug: MediaDebugInfo(
                 provider: "DouyinProvider",
                 parserPath: page.parserPath,

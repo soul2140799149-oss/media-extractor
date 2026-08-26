@@ -14,6 +14,16 @@ struct DebugView: View {
             LabeledContent("fallback 原因", value: result.debug.fallbackReason ?? "无")
             LabeledContent("HTTP status", value: result.debug.httpStatus.map { String($0) } ?? "无")
             LabeledContent("错误摘要", value: result.debug.errorSummary ?? "无")
+            let diagnostics = result.metadata.filter { key, _ in
+                key.hasPrefix("xhs") || key.hasPrefix("douyin")
+            }.sorted { $0.key < $1.key }
+            if !diagnostics.isEmpty {
+                Section("Safe diagnostics") {
+                    ForEach(diagnostics, id: \.key) { key, value in
+                        LabeledContent(key, value: value.isEmpty ? "无" : value)
+                    }
+                }
+            }
             Section("Redirect chain") {
                 if result.debug.redirectChain.isEmpty { Text("无") }
                 ForEach(Array(result.debug.redirectChain.enumerated()), id: \.offset) { _, hop in

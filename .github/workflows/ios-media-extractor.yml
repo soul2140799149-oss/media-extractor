@@ -39,6 +39,16 @@ jobs:
       - name: Install XcodeGen
         run: brew install xcodegen
 
+      - name: Set up Python parity runtime
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Test Python fixture parity
+        run: |
+          python -m pip install --disable-pip-version-check beautifulsoup4 lxml
+          python scripts/ios_parity_manifest.py --check
+
       - name: Test MediaExtractor Swift package
         run: swift test --package-path ios/MediaExtractor
 

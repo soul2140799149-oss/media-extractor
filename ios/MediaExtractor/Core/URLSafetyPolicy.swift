@@ -121,7 +121,9 @@ public struct URLSafetyPolicy: Sendable {
     private static func carryXiaohongshuSecurityToken(from source: URL, to target: URL) -> URL {
         guard var targetComponents = URLComponents(url: target, resolvingAgainstBaseURL: false),
               !hasSecurityToken(targetComponents.queryItems ?? []),
-              let sourceComponents = URLComponents(url: source, resolvingAgainstBaseURL: false)
+              let sourceComponents = URLComponents(url: source, resolvingAgainstBaseURL: false),
+              let sourceNoteID = xiaohongshuNoteID(source),
+              sourceNoteID == xiaohongshuNoteID(target)
         else { return target }
 
         // Copy the original percent-encoded xsec items byte-for-byte. Rebuilding
@@ -148,6 +150,14 @@ public struct URLSafetyPolicy: Sendable {
     private static func rawQueryItems(_ percentEncodedQuery: String?) -> [String] {
         guard let percentEncodedQuery, !percentEncodedQuery.isEmpty else { return [] }
         return percentEncodedQuery.split(separator: "&", omittingEmptySubsequences: false).map(String.init)
+    }
+
+    private static func xiaohongshuNoteID(_ url: URL) -> String? {
+        let parts = url.path.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
+        if parts.count >= 2, ["explore", "note"].contains(parts[0].lowercased()) { return parts[1] }
+        if parts.count >= 3, parts[0].lowercased() == "discovery", parts[1].lowercased() == "item" { return parts[2] }
+        return URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?
+            .first { $0.name.caseInsensitiveCompare("noteId") == .orderedSame }?.value
     }
 
     private static func securityToken(from fragment: String) -> URLQueryItem? {

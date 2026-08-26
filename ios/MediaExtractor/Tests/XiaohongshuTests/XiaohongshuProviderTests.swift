@@ -62,6 +62,17 @@ func acceptsEveryOfficialXHSShortlinkPath(path: String) {
     #expect(target.absoluteString.contains("xsec_source=pc_share"))
 }
 
+@Test func redirectNeverCarriesTokenToDifferentNoteID() throws {
+    let current = URL(string: "https://www.xiaohongshu.com/explore/first?xsec_token=FAKE_FIRST_TOKEN=&xsec_source=pc_share")!
+    let target = try URLSafetyPolicy().redirectTarget(
+        currentURL: current,
+        location: "/explore/second?app_platform=ios",
+        purpose: .page,
+        platform: .xiaohongshu
+    )
+    #expect(target.absoluteString == "https://www.xiaohongshu.com/explore/second?app_platform=ios")
+}
+
 @Test func shortlinkSecurityContextRefreshUsesNewFullURLOnce() async throws {
     let note: [String: Any] = [
         "noteId": "wanted", "title": "fresh context",

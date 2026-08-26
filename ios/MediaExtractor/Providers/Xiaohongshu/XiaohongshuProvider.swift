@@ -140,7 +140,9 @@ public struct XiaohongshuProvider: MediaProvider {
             headers: ["Content-Type": "text/html"],
             body: Data(stateHTML.utf8)
         )
-        return try mapper.map(page: page, sourceURL: sourceURL, response: response)
+        var result = try mapper.map(page: page, sourceURL: sourceURL, response: response)
+        result.metadata["xhsWebKitUsed"] = "true"
+        return result
     }
 
     private func isContextFailure(_ page: XiaohongshuParsedPage) -> Bool {
