@@ -17,7 +17,7 @@ public struct DouyinProvider: MediaProvider {
     public func parse(sourceText: String, sourceURL: URL, requestID suppliedRequestID: String? = nil) async throws -> MediaResult {
         do {
             let recorder = ParseTraceRecorder(requestID: suppliedRequestID ?? UUID().uuidString)
-            let requestID = await recorder.requestID
+            let requestID = recorder.requestID
             func loadPage(_ url: URL, referer: URL, phase: String, bypassCache: Bool = false) async throws -> HTTPResponse {
                 var headers = HTTPClient.defaultHeaders(referer: referer, purpose: .page)
                 if bypassCache {

@@ -24,7 +24,7 @@ public actor VideoDownloader {
         progress: @escaping @Sendable (DownloadProgress) -> Void = { _ in }
     ) async throws -> CandidateResolution<DownloadedVideo, VideoVariant> {
         let recorder = ParseTraceRecorder(requestID: requestID ?? UUID().uuidString)
-        let traceID = await recorder.requestID
+        let traceID = recorder.requestID
         let initialURLs = Set(variants.map { $0.url.absoluteString })
         do {
             var result = try await resolve(

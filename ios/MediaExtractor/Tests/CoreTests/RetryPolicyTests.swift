@@ -90,7 +90,7 @@ private func retryRequest() -> HTTPRequest {
     #expect(await transport.requestCount == 1)
 }
 
-@Test func 404DoesNotLoopSameRequest() async {
+@Test func status404DoesNotLoopSameRequest() async {
     let transport = RetryTransport([.response(404, ["Content-Type": "text/html"], Data())])
     await #expect(throws: NetworkError.self) {
         _ = try await retryClient(transport).send(retryRequest())
