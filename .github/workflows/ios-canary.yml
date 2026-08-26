@@ -1,0 +1,76 @@
+name: iOS Capability Canary
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "ios/Canary/**"
+      - ".github/workflows/ios-canary.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  test-and-build:
+    runs-on: macos-26
+    timeout-minutes: 30
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Toolchain information
+        run: |
+          xcodebuild -version
+          swift --version
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Test Canary support package
+        run: swift test --package-path ios/Canary/Packages/CanarySupport
+
+      - name: Generate Xcode project
+        working-directory: ios/Canary
+        run: xcodegen generate
+
+      - name: Build unsigned iPhone app
+        working-directory: ios/Canary
+        run: |
+          set -euo pipefail
+          xcodebuild \
+            -project MediaExtractorCanary.xcodeproj \
+            -scheme MediaExtractorCanary \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination "generic/platform=iOS" \
+            -derivedDataPath "$RUNNER_TEMP/CanaryDerivedData" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build
+
+      - name: Package unsigned IPA
+        run: |
+          set -euo pipefail
+          APP="$RUNNER_TEMP/CanaryDerivedData/Build/Products/Release-iphoneos/MediaExtractorCanary.app"
+          test -d "$APP"
+          test -x "$APP/MediaExtractorCanary"
+          /usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$APP/Info.plist"
+          /usr/libexec/PlistBuddy -c "Print :MinimumOSVersion" "$APP/Info.plist"
+          /usr/libexec/PlistBuddy -c "Print :NSPhotoLibraryAddUsageDescription" "$APP/Info.plist"
+          mkdir -p "$RUNNER_TEMP/CanaryIPA/Payload"
+          cp -R "$APP" "$RUNNER_TEMP/CanaryIPA/Payload/MediaExtractorCanary.app"
+          cd "$RUNNER_TEMP/CanaryIPA"
+          zip -qry MediaExtractor-Canary-unsigned.ipa Payload
+          test -s MediaExtractor-Canary-unsigned.ipa
+
+      - name: Upload unsigned Canary IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: MediaExtractor-Canary-unsigned
+          path: ${{ runner.temp }}/CanaryIPA/MediaExtractor-Canary-unsigned.ipa
+          if-no-files-found: error
+          retention-days: 14
