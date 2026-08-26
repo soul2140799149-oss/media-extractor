@@ -1,6 +1,7 @@
 import Foundation
 
 struct XiaohongshuMapper {
+    static let candidateSelectionVersion = 2
     private static let resourcePrefixes = [
         ["oss-sg", "notes_pre_post"], ["oss-sg", "spectrum"],
         ["note_pre_post_uhdr"], ["notes_uhdr"], ["notes_pre_post"],
@@ -80,9 +81,14 @@ struct XiaohongshuMapper {
         let headers = HTTPClient.defaultHeaders(referer: referer, purpose: .image)
         guard let image = value as? [String: Any] else {
             let candidates = ProviderParsing.mediaURLs(in: value, forceHTTPS: true).enumerated().map { order, url in
-                ImageCandidate(id: "xhs-image-\(index)-\(order)", url: url, priority: 50, headers: headers, sourceField: "imageList.item", isKnownWatermarkedSource: suspectedDiscovery)
+                ImageCandidate(id: "xhs-image-\(index)-\(order)", url: url, priority: 95, headers: headers, sourceField: "imageList.item", isKnownWatermarkedSource: suspectedDiscovery || isProcessedDisplayURL(url))
             }
-            return candidates.isEmpty ? nil : ImageAsset(index: index, candidates: candidates, sourceArray: "note.imageList")
+            return candidates.isEmpty ? nil : ImageAsset(
+                index: index,
+                candidates: candidates,
+                sourceArray: "note.imageList",
+                candidateVersion: String(Self.candidateSelectionVersion)
+            )
         }
         let explicitFileID = ProviderParsing.firstText(image, keys: "fileId", "file_id")
         var resourceID = explicitFileID
@@ -97,11 +103,11 @@ struct XiaohongshuMapper {
                 let priority: Int
                 if upper.contains("ORI") || upper.contains("ORIGINAL") { priority = 5 }
                 else if upper.contains("RAW") { priority = 7 }
-                else if upper.contains("DWN") { priority = 10 }
-                else if upper.contains("DLD") { priority = 12 }
-                else if upper.contains("DFT") || upper.contains("H5_DTL") { priority = 20 }
-                else if upper.contains("PRV") { priority = 30 }
-                else { priority = 35 }
+                else if upper.contains("DWN") { priority = 15 }
+                else if upper.contains("DLD") { priority = 16 }
+                else if upper.contains("DFT") || upper.contains("H5_DTL") { priority = 80 }
+                else if upper.contains("PRV") { priority = 90 }
+                else { priority = 70 }
                 for (mirror, url) in ProviderParsing.mediaURLs(in: info["url"], forceHTTPS: true).enumerated() {
                     candidates.append(ImageCandidate(
                         id: "xhs-image-\(index)-info-\(scene)-\(mirror)",
@@ -115,12 +121,12 @@ struct XiaohongshuMapper {
                         resourceID: resourceID,
                         fileID: explicitFileID,
                         dataSize: ProviderParsing.firstInt(info, keys: "fileSize", "data_size") ?? ProviderParsing.firstInt(image, keys: "fileSize"),
-                        isKnownWatermarkedSource: suspectedDiscovery || upper.contains("H5_DTL")
+                        isKnownWatermarkedSource: suspectedDiscovery || upper.contains("H5_DTL") || isProcessedDisplayURL(url)
                     ))
                 }
             }
         }
-        for (field, priority) in [("urlDefault", 40), ("urlPre", 50), ("url", 60), ("urlList", 65)] where image[field] != nil {
+        for (field, priority) in [("urlDefault", 80), ("urlPre", 90), ("url", 95), ("urlList", 97)] where image[field] != nil {
             for (mirror, url) in ProviderParsing.mediaURLs(in: image[field], forceHTTPS: true).enumerated() {
                 candidates.append(ImageCandidate(
                     id: "xhs-image-\(index)-\(field)-\(mirror)",
@@ -133,7 +139,7 @@ struct XiaohongshuMapper {
                     resourceID: resourceID,
                     fileID: explicitFileID,
                     dataSize: ProviderParsing.firstInt(image, keys: "fileSize", "data_size"),
-                    isKnownWatermarkedSource: suspectedDiscovery
+                    isKnownWatermarkedSource: suspectedDiscovery || isProcessedDisplayURL(url)
                 ))
             }
         }
@@ -145,40 +151,38 @@ struct XiaohongshuMapper {
             guard let token = resourceToken(from: original.url), seenTokens.insert(token).inserted else { continue }
             resourcePath = token
             generated += tokenCandidates(token).enumerated().map { offset, named in
-                let priority = named.name == "token.sns-img-bd" ? 110 : named.name == "token.ci-jpeg" ? 120 : 121
-                let controlled = Self.resourcePrefixes.contains { prefix in
-                    token.split(separator: "/").map(String.init).containsConsecutive(prefix)
-                }
                 return ImageCandidate(
                     id: "xhs-image-\(index)-generated-\(offset)",
                     url: named.url,
                     width: original.width,
                     height: original.height,
-                    priority: priority,
+                    priority: 8 + offset,
                     headers: headers,
                     sourceField: named.name,
                     resourceID: resourceID,
                     fileID: explicitFileID,
                     dataSize: original.dataSize,
-                    isOriginal: named.name == "token.sns-img-bd",
-                    isKnownWatermarkedSource: suspectedDiscovery && !controlled
+                    isOriginal: true,
+                    isKnownWatermarkedSource: false
                 )
             }
             break
         }
-        if let explicitFileID, explicitFileID != resourcePath {
-            generated += tokenCandidates(explicitFileID).enumerated().map { offset, named in
+        if let explicitFileID,
+           let fileToken = resourceToken(fromRawPath: explicitFileID),
+           fileToken != resourcePath {
+            generated += tokenCandidates(fileToken).enumerated().map { offset, named in
                 ImageCandidate(
                     id: "xhs-image-\(index)-fileid-\(offset)",
                     url: named.url,
                     width: width,
                     height: height,
-                    priority: named.name == "token.sns-img-bd" ? 115 : 125,
+                    priority: 14 + offset,
                     headers: headers,
                     sourceField: named.name.replacingOccurrences(of: "token.", with: "file_id."),
                     resourceID: explicitFileID,
                     fileID: explicitFileID,
-                    isOriginal: named.name == "token.sns-img-bd"
+                    isOriginal: true
                 )
             }
         }
@@ -207,7 +211,8 @@ struct XiaohongshuMapper {
             resourceID: resourceID,
             candidates: combined,
             livePhotoVideoCandidates: ProviderParsing.rankVideoVariants(live),
-            sourceArray: "note.imageList"
+            sourceArray: "note.imageList",
+            candidateVersion: String(Self.candidateSelectionVersion)
         )
     }
 
@@ -290,8 +295,14 @@ struct XiaohongshuMapper {
     func resourceToken(from url: URL) -> String? {
         let host = PlatformRouter.normalizedHost(url)
         guard PlatformRouter.hostMatches(host, roots: ["xiaohongshu.com", "xhscdn.com"]) else { return nil }
-        let decoded = url.path.removingPercentEncoding ?? url.path
-        let rawPath = decoded.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        guard let encodedPath = URLComponents(url: url, resolvingAgainstBaseURL: false)?.percentEncodedPath,
+              let decoded = encodedPath.removingPercentEncoding
+        else { return nil }
+        return resourceToken(fromRawPath: decoded)
+    }
+
+    private func resourceToken(fromRawPath value: String) -> String? {
+        let rawPath = value.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
             .split(separator: "!", maxSplits: 1).first.map(String.init) ?? ""
         guard safeToken(rawPath) else { return nil }
         let parts = rawPath.split(separator: "/").map(String.init)
@@ -300,24 +311,33 @@ struct XiaohongshuMapper {
                 return parts[index...].joined(separator: "/")
             }
         }
-        return parts.count >= 2 ? rawPath : nil
+        return nil
     }
 
     private func tokenCandidates(_ token: String) -> [(name: String, url: URL)] {
         guard safeToken(token) else { return [] }
         return [
             ("token.sns-img-bd", URL(string: "https://sns-img-bd.xhscdn.com/\(token)")!),
-            ("token.ci-png", URL(string: "https://ci.xiaohongshu.com/\(token)?imageView2/format/png")!),
+            ("token.sns-img-qc", URL(string: "https://sns-img-qc.xhscdn.com/\(token)")!),
+            ("token.sns-img-hw", URL(string: "https://sns-img-hw.xhscdn.com/\(token)")!),
+            ("token.ci-original", URL(string: "https://ci.xiaohongshu.com/\(token)")!),
             ("token.ci-jpeg", URL(string: "https://ci.xiaohongshu.com/\(token)?imageView2/format/jpeg")!),
+            ("token.ci-png", URL(string: "https://ci.xiaohongshu.com/\(token)?imageView2/format/png")!),
         ]
     }
 
     private func safeToken(_ token: String) -> Bool {
         guard !token.isEmpty, !token.hasPrefix("/"), !token.hasPrefix("\\"),
               !token.contains("\\"), !token.contains("://"),
-              !token.contains("?"), !token.contains("#")
+              !token.contains("?"), !token.contains("#"),
+              !token.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) })
         else { return false }
         return token.split(separator: "/", omittingEmptySubsequences: false).allSatisfy { !$0.isEmpty && $0 != "." && $0 != ".." }
+    }
+
+    private func isProcessedDisplayURL(_ url: URL) -> Bool {
+        let host = PlatformRouter.normalizedHost(url)
+        return host.contains("webpic") || url.absoluteString.contains("!")
     }
 
     private func streamEntries(_ value: Any?, maximumDepth: Int = 5, maximumNodes: Int = 200) -> [[String: Any]] {

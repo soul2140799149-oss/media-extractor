@@ -256,6 +256,12 @@ struct DouyinMapper {
                 for field in ["play_addr_h264", "playAddrH264", "PlayAddrH264"] where entry[field] != nil {
                     append(value: entry[field], field: "\(ratePath)[\(entryIndex)].\(field)", priority: max(5, codecPriority - 2), metadata: metadata, qualityGroup: "\(ratePath)-\(entryIndex)", codec: "h264")
                 }
+                for field in ["play_addr_h265", "playAddrH265", "PlayAddrH265", "play_addr_265", "playAddr265", "PlayAddr265"] where entry[field] != nil {
+                    append(value: entry[field], field: "\(ratePath)[\(entryIndex)].\(field)", priority: max(8, codecPriority), metadata: metadata, qualityGroup: "\(ratePath)-\(entryIndex)", codec: "h265")
+                }
+                for field in ["play_addr_256", "playAddr256", "PlayAddr256"] where entry[field] != nil {
+                    append(value: entry[field], field: "\(ratePath)[\(entryIndex)].\(field)", priority: max(9, codecPriority), metadata: metadata, qualityGroup: "\(ratePath)-\(entryIndex)", codec: "h265")
+                }
                 for field in ["download_addr", "downloadAddr", "DownloadAddr"] where entry[field] != nil {
                     append(value: entry[field], field: "\(ratePath)[\(entryIndex)].\(field)", priority: 70, metadata: metadata, qualityGroup: "\(ratePath)-\(entryIndex)", codec: codec)
                 }
@@ -264,8 +270,10 @@ struct DouyinMapper {
 
         let rootSpecs: [(String, Int, String?)] = [
             ("play_addr_h264", 20, "h264"), ("playAddrH264", 20, "h264"),
+            ("play_addr_h265", 22, "h265"), ("playAddrH265", 22, "h265"), ("PlayAddrH265", 22, "h265"),
             ("play_addr_265", 24, "h265"), ("playAddr265", 24, "h265"), ("PlayAddr265", 24, "h265"),
-            ("play_addr_256", 26, "h256"), ("play_addr_bytevc1", 28, "bytevc1"), ("playAddrBytevc1", 28, "bytevc1"),
+            ("play_addr_256", 26, "h265"), ("playAddr256", 26, "h265"), ("PlayAddr256", 26, "h265"),
+            ("play_addr_bytevc1", 28, "bytevc1"), ("playAddrBytevc1", 28, "bytevc1"),
             ("play_addr", 30, nil), ("playAddr", 30, nil), ("PlayAddr", 30, nil),
             ("download_addr", 60, nil), ("downloadAddr", 60, nil), ("DownloadAddr", 60, nil),
             ("preview_addr", 75, nil),
@@ -342,7 +350,11 @@ struct DouyinMapper {
 
     private func sourceStrategy(field: String, url: URL, evidence: [String]) -> String {
         let lower = field.lowercased()
-        if evidence.contains("endpoint_watermark_0"), url.path.lowercased().contains("/aweme/v1/play") { return "signed_play_endpoint" }
+        if url.path.lowercased().contains("/aweme/v1/play") { return "signed_play_endpoint" }
+        let host = PlatformRouter.normalizedHost(url)
+        if PlatformRouter.hostMatches(host, roots: ["douyinvod.com", "idouyinvod.com", "douyincdn.com", "zjcdn.com"]) {
+            return "direct_cdn"
+        }
         if lower.hasPrefix("bitrateinfo[") { return "structured_web_bitrate" }
         if lower.hasPrefix("bit_rate[") { return "structured_bit_rate" }
         if lower.contains("download") { return "structured_download" }
@@ -356,6 +368,7 @@ struct DouyinMapper {
         func key(_ item: VideoVariant) -> [Int] {
             let codec = item.codec?.lowercased() ?? "unknown"
             return [
+                strategyRank(item.sourceStrategy),
                 item.progressive == true ? 0 : 1,
                 ["h264", "avc", "avc1"].contains(codec) ? 0 : codec == "unknown" ? 1 : 2,
                 item.status == "eligible_playback" ? 0 : item.status == "fallback_playback" ? 1 : 2,
@@ -369,6 +382,7 @@ struct DouyinMapper {
     private func downloadComesFirst(_ left: VideoVariant, _ right: VideoVariant) -> Bool {
         func key(_ item: VideoVariant) -> [Int] {
             [
+                strategyRank(item.sourceStrategy),
                 -((item.width ?? 0) * (item.height ?? 0)), -(item.bitrate ?? 0),
                 item.watermarkState == "clean_hint" ? 0 : item.watermarkState == "unknown" ? 1 : 2,
                 item.status == "eligible_playback" ? 0 : item.status == "fallback_playback" ? 1 : 2,
@@ -376,6 +390,16 @@ struct DouyinMapper {
             ]
         }
         return lexicographicallyLess(key(left), key(right))
+    }
+
+    private func strategyRank(_ strategy: String) -> Int {
+        switch strategy {
+        case "direct_cdn": return 0
+        case "structured_web_bitrate", "structured_bit_rate", "structured_root_h264", "structured_root_h265", "structured_root_play": return 1
+        case "signed_play_endpoint": return 2
+        case "structured_download": return 3
+        default: return 4
+        }
     }
 
     private func lexicographicallyLess(_ left: [Int], _ right: [Int]) -> Bool {

@@ -14,6 +14,23 @@ private func douyinFixtureResult(_ html: String, finalURL: URL = URL(string: "ht
     return try DouyinMapper().map(page: page, sourceURL: finalURL, response: response)
 }
 
+private actor DouyinPageTransport: HTTPTransport {
+    private var bodies: [Data]
+    private(set) var requests: [URLRequest] = []
+
+    init(bodies: [Data]) { self.bodies = bodies }
+
+    func data(for request: URLRequest, maximumBytes: Int) async throws -> (Data, HTTPURLResponse) {
+        requests.append(request)
+        let body = bodies.removeFirst()
+        return (body, HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "text/html"])!)
+    }
+
+    func download(for request: URLRequest, maximumBytes: Int, progress: @escaping @Sendable (Int64, Int64?) -> Void) async throws -> (URL, HTTPURLResponse) {
+        throw NetworkError.invalidResponse
+    }
+}
+
 @Test func parsesSharedPythonFixtureWithGalleryOrderParity() throws {
     let result = try douyinFixtureResult(repositoryFixture("douyin.html"))
     #expect(result.title == "测试图文")
@@ -60,6 +77,47 @@ private func douyinFixtureResult(_ html: String, finalURL: URL = URL(string: "ht
     let asset = DouyinMapper().videoAsset(from: video, referer: URL(string: "https://www.douyin.com/video/1")!)
     #expect(asset?.variants.first?.codec == "h264")
     #expect(Set(asset?.variants.compactMap(\.codec) ?? []) == Set(["h264", "bytevc1"]))
+}
+
+@Test func keepsEveryMirrorAndPrioritizesDirectCDNBeforePlaybackEndpoint() {
+    let video: [String: Any] = ["video": [
+        "play_addr": ["url_list": [
+            "https://www.douyin.com/aweme/v1/play/?video_id=abc&watermark=0",
+            "https://v3.douyinvod.com/direct-without-suffix?token=a",
+            "https://v6.douyinvod.com/direct-backup?token=b",
+        ]],
+        "play_addr_h265": ["url_list": ["https://v9.douyinvod.com/h265-direct"]],
+        "play_addr_256": ["url_list": ["https://v11.douyinvod.com/h256-direct"]],
+    ]]
+    let asset = DouyinMapper().videoAsset(from: video, referer: URL(string: "https://www.douyin.com/video/1")!)
+    #expect(asset?.downloadVariants.count == 5)
+    #expect(asset?.downloadVariants.first?.sourceStrategy == "direct_cdn")
+    #expect(asset?.downloadVariants.last?.sourceStrategy == "signed_play_endpoint")
+    #expect(asset?.downloadVariants.contains(where: { $0.url.query == "token=a" }) == true)
+}
+
+@Test func retriesIncomplete200PageOnceWithoutCache() async throws {
+    let state: [String: Any] = ["aweme_detail": [
+        "aweme_id": "123",
+        "desc": "second request works",
+        "images": [["origin_image": ["url_list": ["https://p3.douyinpic.com/origin"]]]],
+    ]]
+    let data = try JSONSerialization.data(withJSONObject: state)
+    let encoded = String(data: data, encoding: .utf8)!.addingPercentEncoding(withAllowedCharacters: .alphanumerics)!
+    let transport = DouyinPageTransport(bodies: [
+        Data("<html>no state yet</html>".utf8),
+        Data("<script id=\"RENDER_DATA\">\(encoded)</script>".utf8),
+    ])
+    let client = HTTPClient(transport: transport, retryPolicy: .init(maximumAttempts: 1, baseDelay: 0))
+    let result = try await DouyinProvider(client: client).parse(
+        sourceText: "https://www.douyin.com/note/123",
+        sourceURL: URL(string: "https://www.douyin.com/note/123")!
+    )
+    #expect(result.images.count == 1)
+    let requests = await transport.requests
+    #expect(requests.count == 2)
+    #expect(requests[1].value(forHTTPHeaderField: "Cache-Control") == "no-cache")
+    #expect(result.debug.attempts.count == 2)
 }
 
 @Test func extractsWorkIDsFromPathAndQuery() {

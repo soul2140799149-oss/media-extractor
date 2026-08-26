@@ -15,6 +15,9 @@ public struct MediaDebugInfo: Codable, Equatable, Sendable {
     public var fallbackReason: String?
     public var httpStatus: Int?
     public var errorSummary: String?
+    public var requestID: String?
+    public var attempts: [AttemptTrace]
+    public var webFallbackReason: String?
 
     public init(
         provider: String = "",
@@ -24,7 +27,10 @@ public struct MediaDebugInfo: Codable, Equatable, Sendable {
         currentCandidate: String? = nil,
         fallbackReason: String? = nil,
         httpStatus: Int? = nil,
-        errorSummary: String? = nil
+        errorSummary: String? = nil,
+        requestID: String? = nil,
+        attempts: [AttemptTrace] = [],
+        webFallbackReason: String? = nil
     ) {
         self.provider = provider
         self.parserPath = parserPath
@@ -34,6 +40,9 @@ public struct MediaDebugInfo: Codable, Equatable, Sendable {
         self.fallbackReason = fallbackReason
         self.httpStatus = httpStatus
         self.errorSummary = errorSummary
+        self.requestID = requestID
+        self.attempts = attempts
+        self.webFallbackReason = webFallbackReason
     }
 }
 

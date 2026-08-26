@@ -30,11 +30,13 @@ final class ExtractorViewModel: ObservableObject {
     private let urlExtractor = URLExtractor()
     private let router = PlatformRouter()
     private let imageProcessor = ImageProcessor()
+    private let imageResolutionCache = ImageResolutionCache()
     private var selectedDownloadedImage: DownloadedImage?
     private var activeOperation: Task<Void, Never>?
     private var elapsedTask: Task<Void, Never>?
     private var toastTask: Task<Void, Never>?
     private var extractionStartedAt: Date?
+    private var operationGeneration = UUID()
     private var successfulPreviewIndices: Set<Int> = []
     private var failedPreviewIndices: Set<Int> = []
     private(set) var fallbackURL: URL?
@@ -105,15 +107,18 @@ final class ExtractorViewModel: ObservableObject {
 
     func startExtraction() {
         activeOperation?.cancel()
+        let generation = UUID()
+        operationGeneration = generation
         activeOperation = Task { @MainActor [weak self] in
             guard let self else { return }
-            await self.performExtraction()
+            await self.performExtraction(generation: generation)
         }
     }
 
     func cancelActiveOperation() {
         activeOperation?.cancel()
         activeOperation = nil
+        operationGeneration = UUID()
         stopElapsedTimer()
         isLoading = false
         phaseText = "已取消"
@@ -121,7 +126,7 @@ final class ExtractorViewModel: ObservableObject {
         showToast("任务已取消")
     }
 
-    private func performExtraction() async {
+    private func performExtraction(generation: UUID) async {
         startElapsedTimer()
         isLoading = true
         errorMessage = nil
@@ -137,8 +142,13 @@ final class ExtractorViewModel: ObservableObject {
             detectedPlatform = try router.identify(url)
             phaseText = "正在解析"
             statusMessage = "正在解析 \(detectedPlatform?.displayName ?? "媒体") 页面"
-            let parsed = try await environment.extractor.extract(from: sourceText)
+            let parsed = try await environment.extractor.extract(
+                from: sourceText,
+                requestID: generation.uuidString
+            )
             try Task.checkCancellation()
+            guard generation == operationGeneration else { return }
+            await imageResolutionCache.removeAll()
             result = parsed
             selectedImageIndex = 0
             selectedVideoVariantIndex = 0
@@ -146,6 +156,7 @@ final class ExtractorViewModel: ObservableObject {
             statusMessage = "解析完成"
             preparePlayer()
         } catch {
+            guard generation == operationGeneration else { return }
             if Task.isCancelled {
                 phaseText = "已取消"
                 statusMessage = "任务已取消"
@@ -155,6 +166,7 @@ final class ExtractorViewModel: ObservableObject {
                 statusMessage = "直接解析失败，可按需使用浏览器回退"
             }
         }
+        guard generation == operationGeneration else { return }
         stopElapsedTimer()
         isLoading = false
         activeOperation = nil
@@ -162,6 +174,8 @@ final class ExtractorViewModel: ObservableObject {
 
     func applyWebSnapshot(_ snapshot: WebPageSnapshot) {
         guard let platform = detectedPlatform else { return }
+        operationGeneration = UUID()
+        Task { await imageResolutionCache.removeAll() }
         do {
             result = try environment.parseWebSnapshot(snapshot, platform: platform)
             selectedImageIndex = 0
@@ -189,6 +203,7 @@ final class ExtractorViewModel: ObservableObject {
 
     func loadSelectedPreview() async {
         guard let result, result.images.indices.contains(selectedImageIndex) else { return }
+        let generation = operationGeneration
         let index = selectedImageIndex
         let asset = result.images[index]
         previewLoadingIndex = index
@@ -199,21 +214,37 @@ final class ExtractorViewModel: ObservableObject {
         phaseText = "正在载入低清预览 \(index + 1) / \(result.images.count)"
         statusMessage = phaseText
         do {
-            let resolution = try await environment.imageDownloader.download(
-                candidates: asset.candidates,
-                platform: result.platform
-            )
+            let resolution: CandidateResolution<DownloadedImage, ImageCandidate>
+            if let cached = await imageResolutionCache.value(for: asset) {
+                resolution = CandidateResolution(
+                    value: cached,
+                    candidate: cached.candidate,
+                    candidateIndex: asset.candidates.firstIndex(where: { $0.url == cached.candidate.url }) ?? 0
+                )
+            } else {
+                resolution = try await environment.imageDownloader.download(
+                    candidates: asset.candidates,
+                    platform: result.platform,
+                    requestID: result.debug.requestID
+                )
+                await imageResolutionCache.insert(resolution.value, for: asset)
+            }
             try Task.checkCancellation()
-            guard index == selectedImageIndex else { return }
+            guard generation == operationGeneration, index == selectedImageIndex else { return }
             selectedDownloadedImage = resolution.value
             if let cgImage = imageProcessor.downsample(data: resolution.value.data, maximumPixelSize: 1600) {
                 previewImage = UIImage(cgImage: cgImage)
             }
             successfulPreviewIndices.insert(index)
             failedPreviewIndices.remove(index)
-            updateDebugCandidate(resolution.candidate.sourceField, failures: resolution.failures)
+            updateDebugCandidate(
+                resolution.candidate.sourceField,
+                failures: resolution.failures,
+                attempts: resolution.attempts,
+                metadataRefreshed: resolution.metadataRefreshed
+            )
         } catch {
-            if !Task.isCancelled, index == selectedImageIndex {
+            if !Task.isCancelled, generation == operationGeneration, index == selectedImageIndex {
                 failedPreviewIndices.insert(index)
                 successfulPreviewIndices.remove(index)
                 previewErrorMessage = "预览载入失败：" + userFacingMessage(for: error)
@@ -241,6 +272,8 @@ final class ExtractorViewModel: ObservableObject {
 
     func saveCurrentImage() {
         activeOperation?.cancel()
+        let generation = UUID()
+        operationGeneration = generation
         activeOperation = Task { [weak self] in
             guard let self, let result, result.images.indices.contains(selectedImageIndex) else { return }
             isLoading = true
@@ -249,30 +282,42 @@ final class ExtractorViewModel: ObservableObject {
             statusMessage = "正在保存第 \(selectedImageIndex + 1) 张图片"
             do {
                 let downloaded: DownloadedImage
+                let asset = result.images[selectedImageIndex]
                 if let selectedDownloadedImage {
                     downloaded = selectedDownloadedImage
+                } else if let cached = await imageResolutionCache.value(for: asset) {
+                    downloaded = cached
                 } else {
-                    downloaded = try await environment.imageDownloader.download(
-                        candidates: result.images[selectedImageIndex].candidates,
-                        platform: result.platform
-                    ).value
+                    let resolution = try await environment.imageDownloader.download(
+                        candidates: asset.candidates,
+                        platform: result.platform,
+                        requestID: result.debug.requestID
+                    )
+                    downloaded = resolution.value
+                    await imageResolutionCache.insert(downloaded, for: asset)
                 }
                 try await environment.photoSaver.saveImage(downloaded, index: selectedImageIndex)
+                guard generation == operationGeneration else { return }
                 phaseText = "保存完成"
                 statusMessage = "图片已由 PhotoKit 确认保存"
                 showToast("图片 \(selectedImageIndex + 1) 已保存")
             } catch {
+                guard generation == operationGeneration else { return }
                 errorMessage = "图片保存失败：" + userFacingMessage(for: error)
                 phaseText = "保存失败"
                 statusMessage = "图片保存失败"
             }
-            isLoading = false
-            activeOperation = nil
+            if generation == operationGeneration {
+                isLoading = false
+                activeOperation = nil
+            }
         }
     }
 
     func saveAllImages() {
         activeOperation?.cancel()
+        let generation = UUID()
+        operationGeneration = generation
         activeOperation = Task { [weak self] in
             guard let self, let result else { return }
             isLoading = true
@@ -284,16 +329,25 @@ final class ExtractorViewModel: ObservableObject {
                 if Task.isCancelled { break }
                 statusMessage = "正在保存第 \(index + 1) / \(result.images.count) 张"
                 do {
-                    let downloaded = try await environment.imageDownloader.download(
-                        candidates: asset.candidates,
-                        platform: result.platform
-                    ).value
+                    let downloaded: DownloadedImage
+                    if let cached = await imageResolutionCache.value(for: asset) {
+                        downloaded = cached
+                    } else {
+                        let resolution = try await environment.imageDownloader.download(
+                            candidates: asset.candidates,
+                            platform: result.platform,
+                            requestID: result.debug.requestID
+                        )
+                        downloaded = resolution.value
+                        await imageResolutionCache.insert(downloaded, for: asset)
+                    }
                     try await environment.photoSaver.saveImage(downloaded, index: index)
                     successes += 1
                 } catch {
                     failures.append(.init(index: index, identifier: asset.id, message: userFacingMessage(for: error)))
                 }
             }
+            guard generation == operationGeneration else { return }
             let summary = PhotoSaveBatchResult(
                 total: result.images.count,
                 successCount: successes,
@@ -337,6 +391,8 @@ final class ExtractorViewModel: ObservableObject {
 
     func saveVideo() {
         activeOperation?.cancel()
+        let generation = UUID()
+        operationGeneration = generation
         activeOperation = Task { [weak self] in
             guard let self, let result, let video = result.videos.first else { return }
             isLoading = true
@@ -344,31 +400,67 @@ final class ExtractorViewModel: ObservableObject {
             phaseText = "正在下载视频"
             statusMessage = "正在下载视频"
             downloadProgress = nil
+            var mediaResolved = false
             do {
                 let candidates = video.downloadVariants.isEmpty ? video.variants : video.downloadVariants
+                let extractor = environment.extractor
+                let refreshSource = sourceText
+                let refreshRequestID = result.debug.requestID
+                let refresh: (@Sendable () async throws -> [VideoVariant])? = result.platform == .douyin ? {
+                    let refreshed = try await extractor.extract(
+                        from: refreshSource,
+                        requestID: refreshRequestID
+                    )
+                    guard let refreshedVideo = refreshed.videos.first else { return [] }
+                    return refreshedVideo.downloadVariants.isEmpty
+                        ? refreshedVideo.variants
+                        : refreshedVideo.downloadVariants
+                } : nil
                 let resolution = try await environment.videoDownloader.download(
                     variants: candidates,
                     platform: result.platform,
+                    requestID: result.debug.requestID,
+                    refreshMetadata: refresh,
                     progress: { [weak self] progress in
                         Task { @MainActor in
+                            guard self?.operationGeneration == generation else { return }
                             self?.downloadProgress = progress
                             self?.statusMessage = "正在下载候选 \(progress.candidateIndex + 1) / \(progress.candidateCount)"
                         }
                     }
                 )
+                mediaResolved = true
                 defer { try? FileManager.default.removeItem(at: resolution.value.fileURL) }
                 try await environment.photoSaver.saveVideo(resolution.value)
-                updateDebugCandidate(resolution.candidate.sourceField, failures: resolution.failures)
+                guard generation == operationGeneration else { return }
+                updateDebugCandidate(
+                    resolution.candidate.sourceField,
+                    failures: resolution.failures,
+                    attempts: resolution.attempts,
+                    metadataRefreshed: resolution.metadataRefreshed
+                )
                 phaseText = "保存完成"
                 statusMessage = "视频已由 PhotoKit 确认保存"
                 showToast("视频已保存")
             } catch {
+                guard generation == operationGeneration else { return }
                 errorMessage = "视频保存失败：" + userFacingMessage(for: error)
                 phaseText = "保存失败"
-                statusMessage = "视频保存失败"
+                if mediaResolved {
+                    statusMessage = "视频已下载，但 PhotoKit 保存失败"
+                } else {
+                    statusMessage = "直接候选与元数据刷新均失败，正在启用浏览器回退"
+                    if var current = self.result {
+                        current.debug.webFallbackReason = "direct_candidates_exhausted_after_single_metadata_refresh"
+                        self.result = current
+                    }
+                    showsWebFallback = true
+                }
             }
-            isLoading = false
-            activeOperation = nil
+            if generation == operationGeneration {
+                isLoading = false
+                activeOperation = nil
+            }
         }
     }
 
@@ -378,6 +470,7 @@ final class ExtractorViewModel: ObservableObject {
         toastTask?.cancel()
         player?.pause()
         activeOperation = nil
+        operationGeneration = UUID()
         elapsedTask = nil
         toastTask = nil
         extractionStartedAt = nil
@@ -397,6 +490,7 @@ final class ExtractorViewModel: ObservableObject {
         fallbackURL = nil
         showsWebFallback = false
         resetPreviewState()
+        Task { await imageResolutionCache.removeAll() }
     }
 
     private func resetPreviewState() {
@@ -455,10 +549,17 @@ final class ExtractorViewModel: ObservableObject {
         return message.isEmpty ? "操作未完成，请稍后重试。" : message
     }
 
-    private func updateDebugCandidate(_ candidate: String, failures: [CandidateFailure]) {
+    private func updateDebugCandidate(
+        _ candidate: String,
+        failures: [CandidateFailure],
+        attempts: [AttemptTrace] = [],
+        metadataRefreshed: Bool = false
+    ) {
         guard var current = result else { return }
         current.debug.currentCandidate = candidate
         current.debug.fallbackReason = failures.last?.reason
+        current.debug.attempts.append(contentsOf: attempts)
+        if metadataRefreshed { current.debug.fallbackReason = "metadata_refreshed_once" }
         result = current
     }
 }

@@ -9,6 +9,7 @@ public struct ImageAsset: Codable, Equatable, Identifiable, Sendable {
     public var candidates: [ImageCandidate]
     public var livePhotoVideoCandidates: [VideoVariant]
     public var sourceArray: String?
+    public var candidateVersion: String
 
     public init(
         id: String = UUID().uuidString,
@@ -18,7 +19,8 @@ public struct ImageAsset: Codable, Equatable, Identifiable, Sendable {
         resourceID: String? = nil,
         candidates: [ImageCandidate] = [],
         livePhotoVideoCandidates: [VideoVariant] = [],
-        sourceArray: String? = nil
+        sourceArray: String? = nil,
+        candidateVersion: String = ""
     ) {
         self.id = id
         self.index = index
@@ -28,5 +30,6 @@ public struct ImageAsset: Codable, Equatable, Identifiable, Sendable {
         self.candidates = candidates
         self.livePhotoVideoCandidates = livePhotoVideoCandidates
         self.sourceArray = sourceArray
+        self.candidateVersion = candidateVersion
     }
 }

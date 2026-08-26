@@ -11,7 +11,10 @@ public struct RedirectResolver: Sendable {
         _ url: URL,
         platform: Platform,
         headers: [String: String] = [:],
-        maximumBodyBytes: Int = 5 * 1024 * 1024
+        maximumBodyBytes: Int = 5 * 1024 * 1024,
+        cacheMode: HTTPRequestCacheMode = .standard,
+        retryPolicy: RetryPolicy? = nil,
+        trace: NetworkTraceContext? = nil
     ) async throws -> HTTPResponse {
         try await client.send(
             HTTPRequest(
@@ -21,8 +24,11 @@ public struct RedirectResolver: Sendable {
                 platform: platform,
                 maximumBodyBytes: maximumBodyBytes,
                 maximumRedirects: 5,
-                acceptedContentTypes: ["text/html", "application/json", "text/plain"]
-            )
+                acceptedContentTypes: ["text/html", "application/json", "text/plain"],
+                cacheMode: cacheMode,
+                trace: trace
+            ),
+            retryPolicy: retryPolicy
         )
     }
 }

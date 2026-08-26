@@ -19,6 +19,28 @@ private func xhsHTML(_ state: Any) throws -> String {
     return "<script>window.__INITIAL_STATE__=\(String(data: data, encoding: .utf8)!)</script>"
 }
 
+private actor XHSPageTransport: HTTPTransport {
+    private var bodies: [Data]
+    private(set) var requests: [URLRequest] = []
+
+    init(bodies: [Data]) { self.bodies = bodies }
+
+    func data(for request: URLRequest, maximumBytes: Int) async throws -> (Data, HTTPURLResponse) {
+        requests.append(request)
+        let body = bodies.removeFirst()
+        return (body, HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "text/html"])!)
+    }
+
+    func download(for request: URLRequest, maximumBytes: Int, progress: @escaping @Sendable (Int64, Int64?) -> Void) async throws -> (URL, HTTPURLResponse) {
+        throw NetworkError.invalidResponse
+    }
+}
+
+private actor XHSAttemptRecorder {
+    private(set) var sources: [String] = []
+    func append(_ source: String) { sources.append(source) }
+}
+
 @Test func parsesSharedPythonFixtureWithFullImageList() throws {
     let result = try xhsFixtureResult(xhsRepositoryFixture("xiaohongshu.html"))
     #expect(result.title == "本地夹具\n不访问真实平台")
@@ -56,10 +78,81 @@ func extractsSupportedNoteIDPaths(value: String) {
     ]
     let result = try xhsFixtureResult(try xhsHTML(["note": note]), finalURL: URL(string: "https://www.xiaohongshu.com/explore/wanted")!)
     let fields = result.images[0].candidates.map(\.sourceField)
-    #expect(fields.first == "infoList.WB_DFT")
+    #expect(fields.first == "token.sns-img-bd")
     #expect(Set(fields).isSuperset(of: ["infoList.WB_PRV", "urlDefault", "urlPre", "url", "token.sns-img-bd", "token.ci-jpeg"]))
+    #expect(Array(fields.prefix(6)) == [
+        "token.sns-img-bd", "token.sns-img-qc", "token.sns-img-hw",
+        "token.ci-original", "token.ci-jpeg", "token.ci-png",
+    ])
+    #expect(result.images[0].candidateVersion == "2")
     #expect(result.images[0].livePhotoVideoCandidates.count == 1)
     #expect(result.livePhotos.count == 1)
+}
+
+@Test func resourcePathExtractionIsStrictAndRemovesKnownTemplate() {
+    let mapper = XiaohongshuMapper()
+    #expect(mapper.resourceToken(from: URL(string: "https://sns-webpic-qc.xhscdn.com/prefix/oss-sg/notes_pre_post/abc!nd_dft_wlteh_webp_3?x=1#f")!) == "oss-sg/notes_pre_post/abc")
+    #expect(mapper.resourceToken(from: URL(string: "https://sns-webpic-qc.xhscdn.com/prefix/notes_pre_post/a%2Fb!webp")!) == "notes_pre_post/a/b")
+    #expect(mapper.resourceToken(from: URL(string: "https://sns-webpic-qc.xhscdn.com/arbitrary/path")!) == nil)
+    #expect(mapper.resourceToken(from: URL(string: "https://evil.example/notes_pre_post/a")!) == nil)
+    #expect(mapper.resourceToken(from: URL(string: "https://sns-webpic-qc.xhscdn.com/notes_pre_post/%2E%2E/secret")!) == nil)
+}
+
+@Test func generatedOriginalCandidatesLeadProcessedDisplayFallback() {
+    let image: [String: Any] = [
+        "infoList": [["imageScene": "WB_DFT", "url": "https://sns-webpic-qc.xhscdn.com/notes_pre_post/item!nd_dft_wlteh_webp_3"]],
+        "urlDefault": "https://sns-webpic-qc.xhscdn.com/notes_pre_post/item!webp",
+    ]
+    let asset = XiaohongshuMapper().imageAsset(
+        from: image,
+        index: 0,
+        referer: URL(string: "https://www.xiaohongshu.com/explore/1")!
+    )
+    #expect(asset?.candidates.first?.sourceField == "token.sns-img-bd")
+    #expect(asset?.candidates.firstIndex(where: { $0.sourceField == "infoList.WB_DFT" }) ?? -1 >= 6)
+    #expect(asset?.candidates.last?.isKnownWatermarkedSource == true)
+}
+
+@Test func generated404FallsBackToProcessedDisplayInDeclaredOrder() async throws {
+    let image: [String: Any] = [
+        "infoList": [["imageScene": "WB_DFT", "url": "https://sns-webpic-qc.xhscdn.com/notes_pre_post/item!nd_dft_wlteh_webp_3"]],
+    ]
+    let asset = try #require(XiaohongshuMapper().imageAsset(
+        from: image,
+        index: 0,
+        referer: URL(string: "https://www.xiaohongshu.com/explore/1")!
+    ))
+    let recorder = XHSAttemptRecorder()
+    let result = try await MediaCandidateResolver().resolve(asset.candidates) { candidate, _ in
+        await recorder.append(candidate.sourceField)
+        if candidate.sourceField.hasPrefix("token.") {
+            throw NetworkError.httpStatus(404, "text/html")
+        }
+        return candidate.sourceField
+    }
+    let attempted = await recorder.sources
+    #expect(result.value == "infoList.WB_DFT")
+    #expect(Array(attempted.prefix(6)) == [
+        "token.sns-img-bd", "token.sns-img-qc", "token.sns-img-hw",
+        "token.ci-original", "token.ci-jpeg", "token.ci-png",
+    ])
+}
+
+@Test func retriesIncompleteXHS200PageOnceWithoutCache() async throws {
+    let note: [String: Any] = [
+        "noteId": "wanted",
+        "title": "second request works",
+        "imageList": [["url": "https://sns-webpic-qc.xhscdn.com/a"]],
+    ]
+    let valid = try xhsHTML(["note": ["noteDetailMap": ["wanted": ["note": note]]]])
+    let transport = XHSPageTransport(bodies: [Data("<html>no state</html>".utf8), Data(valid.utf8)])
+    let client = HTTPClient(transport: transport, retryPolicy: .init(maximumAttempts: 1, baseDelay: 0))
+    let url = URL(string: "https://www.xiaohongshu.com/explore/wanted")!
+    let result = try await XiaohongshuProvider(client: client).parse(sourceText: url.absoluteString, sourceURL: url)
+    #expect(result.images.count == 1)
+    let requests = await transport.requests
+    #expect(requests.count == 2)
+    #expect(requests[1].value(forHTTPHeaderField: "Cache-Control") == "no-cache")
 }
 
 @Test func exactNoteMapMismatchIsRejected() throws {

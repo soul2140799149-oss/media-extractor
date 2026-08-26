@@ -23,3 +23,17 @@ import Testing
         try MediaValidator().validateVideoFile(json, contentType: "video/mp4")
     }
 }
+
+@Test func acceptsExtensionlessOctetStreamFTYPAndRejectsHTMLVideo() throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    let extensionless = directory.appendingPathComponent("signed-candidate")
+    let html = directory.appendingPathComponent("html-candidate")
+    defer { try? FileManager.default.removeItem(at: directory) }
+    try Data([0, 0, 0, 24] + Array("ftypisom".utf8) + [0, 0, 0, 0]).write(to: extensionless)
+    try Data("<html>access denied</html>".utf8).write(to: html)
+    try MediaValidator().validateVideoFile(extensionless, contentType: "application/octet-stream")
+    #expect(throws: MediaError.self) {
+        try MediaValidator().validateVideoFile(html, contentType: "video/mp4")
+    }
+}

@@ -15,10 +15,10 @@ public actor MediaExtractor {
         self.router = router
     }
 
-    public func extract(from sourceText: String) async throws -> MediaResult {
+    public func extract(from sourceText: String, requestID: String? = nil) async throws -> MediaResult {
         try Task.checkCancellation()
         let sourceURL = try urlExtractor.extractFirstURL(from: sourceText)
         let provider = try router.route(sourceURL, registry: registry)
-        return try await provider.parse(sourceText: sourceText, sourceURL: sourceURL)
+        return try await provider.parse(sourceText: sourceText, sourceURL: sourceURL, requestID: requestID)
     }
 }

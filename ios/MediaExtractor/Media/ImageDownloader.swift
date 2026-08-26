@@ -18,9 +18,12 @@ public actor ImageDownloader {
     public func download(
         candidates: [ImageCandidate],
         platform: Platform,
+        requestID: String? = nil,
         maximumBytes: Int = 100 * 1024 * 1024
     ) async throws -> CandidateResolution<DownloadedImage, ImageCandidate> {
-        try await resolver.resolve(candidates) { candidate, _ in
+        let recorder = ParseTraceRecorder(requestID: requestID ?? UUID().uuidString)
+        let traceID = await recorder.requestID
+        var resolution = try await resolver.resolve(candidates) { candidate, index in
             let response = try await self.client.send(
                 HTTPRequest(
                     url: candidate.url,
@@ -28,7 +31,14 @@ public actor ImageDownloader {
                     purpose: .image,
                     platform: platform,
                     maximumBodyBytes: maximumBytes,
-                    maximumRedirects: 5
+                    maximumRedirects: 5,
+                    trace: NetworkTraceContext(
+                        requestID: traceID,
+                        phase: "image_candidate",
+                        candidateIndex: index,
+                        candidateSource: candidate.sourceField,
+                        recorder: recorder
+                    )
                 )
             )
             try self.validator.validateImage(data: response.body, contentType: response.contentType)
@@ -39,5 +49,7 @@ public actor ImageDownloader {
                 candidate: candidate
             )
         }
+        resolution.attempts = await recorder.snapshot()
+        return resolution
     }
 }

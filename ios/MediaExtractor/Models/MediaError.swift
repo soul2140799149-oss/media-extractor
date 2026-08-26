@@ -1,5 +1,17 @@
 import Foundation
 
+public enum MediaFailureCategory: String, Codable, Sendable {
+    case transientNetwork
+    case rateLimited
+    case candidateExpired
+    case accessRestricted
+    case deterministicParse
+    case validation
+    case permission
+    case save
+    case cancelled
+}
+
 public enum MediaError: Error, Equatable, Sendable {
     case unsupportedURL
     case invalidURL(String)
@@ -17,6 +29,25 @@ public enum MediaError: Error, Equatable, Sendable {
     case videoSaveFailed(String)
     case webFallbackRequired(String)
     case cancelled
+}
+
+extension MediaError {
+    public var category: MediaFailureCategory {
+        switch self {
+        case .timeout, .network, .redirectFailed: return .transientNetwork
+        case let .httpStatus(status, _):
+            if status == 429 { return .rateLimited }
+            if [403, 404, 410].contains(status) { return .candidateExpired }
+            return .accessRestricted
+        case .candidateExhausted: return .candidateExpired
+        case .unsupportedURL, .invalidURL, .parse, .missingMedia, .webFallbackRequired:
+            return .deterministicParse
+        case .invalidContentType, .mediaValidation: return .validation
+        case .permissionDenied: return .permission
+        case .photoSaveFailed, .videoSaveFailed: return .save
+        case .cancelled: return .cancelled
+        }
+    }
 }
 
 extension MediaError: LocalizedError {

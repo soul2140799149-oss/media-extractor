@@ -32,6 +32,24 @@ public struct CandidateResolution<Value: Sendable, Candidate: MediaCandidateRepr
     public var candidate: Candidate
     public var candidateIndex: Int
     public var failures: [CandidateFailure]
+    public var attempts: [AttemptTrace]
+    public var metadataRefreshed: Bool
+
+    public init(
+        value: Value,
+        candidate: Candidate,
+        candidateIndex: Int,
+        failures: [CandidateFailure] = [],
+        attempts: [AttemptTrace] = [],
+        metadataRefreshed: Bool = false
+    ) {
+        self.value = value
+        self.candidate = candidate
+        self.candidateIndex = candidateIndex
+        self.failures = failures
+        self.attempts = attempts
+        self.metadataRefreshed = metadataRefreshed
+    }
 }
 
 public enum CandidateBatchOutcome<Value: Sendable, Candidate: MediaCandidateRepresentable>: Sendable {
@@ -57,7 +75,9 @@ public struct MediaCandidateResolver: Sendable {
                     value: value,
                     candidate: candidate,
                     candidateIndex: index,
-                    failures: failures
+                    failures: failures,
+                    attempts: [],
+                    metadataRefreshed: false
                 )
             } catch is CancellationError {
                 throw MediaError.cancelled
@@ -125,6 +145,7 @@ public struct MediaCandidateResolver: Sendable {
             switch network {
             case let .httpStatus(status, _): return "HTTP \(status)"
             case .timeout: return "timeout"
+            case .connection: return "connection"
             case .invalidContentType: return "invalid content type"
             case .responseTooLarge: return "response too large"
             default: return network.localizedDescription

@@ -6,6 +6,11 @@ public enum HTTPMethod: String, Codable, Sendable {
     case post = "POST"
 }
 
+public enum HTTPRequestCacheMode: String, Codable, Sendable {
+    case standard
+    case reloadIgnoringCache
+}
+
 public struct HTTPRequest: Sendable {
     public var url: URL
     public var method: HTTPMethod
@@ -17,6 +22,8 @@ public struct HTTPRequest: Sendable {
     public var maximumBodyBytes: Int
     public var maximumRedirects: Int
     public var acceptedContentTypes: [String]
+    public var cacheMode: HTTPRequestCacheMode
+    public var trace: NetworkTraceContext?
 
     public init(
         url: URL,
@@ -28,7 +35,9 @@ public struct HTTPRequest: Sendable {
         platform: Platform? = nil,
         maximumBodyBytes: Int = 5 * 1024 * 1024,
         maximumRedirects: Int = 5,
-        acceptedContentTypes: [String] = []
+        acceptedContentTypes: [String] = [],
+        cacheMode: HTTPRequestCacheMode = .standard,
+        trace: NetworkTraceContext? = nil
     ) {
         self.url = url
         self.method = method
@@ -40,5 +49,7 @@ public struct HTTPRequest: Sendable {
         self.maximumBodyBytes = maximumBodyBytes
         self.maximumRedirects = maximumRedirects
         self.acceptedContentTypes = acceptedContentTypes
+        self.cacheMode = cacheMode
+        self.trace = trace
     }
 }

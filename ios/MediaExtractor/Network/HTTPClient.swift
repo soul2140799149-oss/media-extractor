@@ -280,6 +280,7 @@ public actor HTTPClient {
     ) async throws -> (data: Data, response: HTTPURLResponse) {
         var attempt = 1
         while true {
+            let startedAt = Date()
             do {
                 let urlRequest = Self.makeURLRequest(request, url: url)
                 let (data, response) = try await transport.data(
@@ -287,6 +288,12 @@ public actor HTTPClient {
                     maximumBytes: request.maximumBodyBytes
                 )
                 if retryPolicy.retryableStatusCodes.contains(response.statusCode), attempt < retryPolicy.maximumAttempts {
+                    await recordTrace(
+                        request: request, url: url, attempt: attempt, startedAt: startedAt,
+                        statusCode: response.statusCode,
+                        contentType: Self.header("Content-Type", from: response), byteCount: data.count,
+                        retryReason: "retryable_http_status", outcome: "retry"
+                    )
                     let delay = retryPolicy.delayNanoseconds(
                         for: attempt,
                         retryAfter: Self.header("Retry-After", from: response)
@@ -295,17 +302,30 @@ public actor HTTPClient {
                     attempt += 1
                     continue
                 }
+                await recordTrace(
+                    request: request, url: url, attempt: attempt, startedAt: startedAt,
+                    statusCode: response.statusCode,
+                    contentType: Self.header("Content-Type", from: response), byteCount: data.count,
+                    outcome: (200..<300).contains(response.statusCode) ? "success" : "rejected"
+                )
                 return (data, response)
             } catch is CancellationError {
+                await recordTrace(request: request, url: url, attempt: attempt, startedAt: startedAt, retryReason: "cancelled", outcome: "cancelled")
                 throw NetworkError.cancelled
             } catch {
+                if let urlError = error as? URLError, urlError.code == .cancelled {
+                    await recordTrace(request: request, url: url, attempt: attempt, startedAt: startedAt, retryReason: "cancelled", outcome: "cancelled")
+                    throw NetworkError.cancelled
+                }
                 guard retryPolicy.shouldRetry(error: error, attempt: attempt) else {
+                    await recordTrace(request: request, url: url, attempt: attempt, startedAt: startedAt, retryReason: TraceSanitizer.safeReason(error), outcome: "failed")
                     if let urlError = error as? URLError, urlError.code == .timedOut {
                         throw NetworkError.timeout
                     }
                     if error is NetworkError { throw error }
                     throw NetworkError.connection(error.localizedDescription)
                 }
+                await recordTrace(request: request, url: url, attempt: attempt, startedAt: startedAt, retryReason: TraceSanitizer.safeReason(error), outcome: "retry")
                 try await Task.sleep(nanoseconds: retryPolicy.delayNanoseconds(for: attempt))
                 attempt += 1
             }
@@ -320,6 +340,7 @@ public actor HTTPClient {
     ) async throws -> (fileURL: URL, response: HTTPURLResponse) {
         var attempt = 1
         while true {
+            let startedAt = Date()
             do {
                 let urlRequest = Self.makeURLRequest(request, url: url)
                 let result = try await transport.download(
@@ -329,6 +350,13 @@ public actor HTTPClient {
                 )
                 if retryPolicy.retryableStatusCodes.contains(result.1.statusCode),
                    attempt < retryPolicy.maximumAttempts {
+                    let byteCount = try? result.0.resourceValues(forKeys: [.fileSizeKey]).fileSize
+                    await recordTrace(
+                        request: request, url: url, attempt: attempt, startedAt: startedAt,
+                        statusCode: result.1.statusCode,
+                        contentType: Self.header("Content-Type", from: result.1), byteCount: byteCount,
+                        retryReason: "retryable_http_status", outcome: "retry"
+                    )
                     try? FileManager.default.removeItem(at: result.0)
                     let delay = retryPolicy.delayNanoseconds(
                         for: attempt,
@@ -338,24 +366,64 @@ public actor HTTPClient {
                     attempt += 1
                     continue
                 }
+                let byteCount = try? result.0.resourceValues(forKeys: [.fileSizeKey]).fileSize
+                await recordTrace(
+                    request: request, url: url, attempt: attempt, startedAt: startedAt,
+                    statusCode: result.1.statusCode,
+                    contentType: Self.header("Content-Type", from: result.1), byteCount: byteCount,
+                    outcome: (200..<300).contains(result.1.statusCode) ? "success" : "rejected"
+                )
                 return result
             } catch is CancellationError {
+                await recordTrace(request: request, url: url, attempt: attempt, startedAt: startedAt, retryReason: "cancelled", outcome: "cancelled")
                 throw NetworkError.cancelled
             } catch {
                 if let urlError = error as? URLError, urlError.code == .cancelled {
                     throw NetworkError.cancelled
                 }
                 guard retryPolicy.shouldRetry(error: error, attempt: attempt) else {
+                    await recordTrace(request: request, url: url, attempt: attempt, startedAt: startedAt, retryReason: TraceSanitizer.safeReason(error), outcome: "failed")
                     if let urlError = error as? URLError, urlError.code == .timedOut {
                         throw NetworkError.timeout
                     }
                     if error is NetworkError { throw error }
                     throw NetworkError.connection(error.localizedDescription)
                 }
+                await recordTrace(request: request, url: url, attempt: attempt, startedAt: startedAt, retryReason: TraceSanitizer.safeReason(error), outcome: "retry")
                 try await Task.sleep(nanoseconds: retryPolicy.delayNanoseconds(for: attempt))
                 attempt += 1
             }
         }
+    }
+
+    private func recordTrace(
+        request: HTTPRequest,
+        url: URL,
+        attempt: Int,
+        startedAt: Date,
+        statusCode: Int? = nil,
+        contentType: String? = nil,
+        byteCount: Int? = nil,
+        retryReason: String? = nil,
+        outcome: String
+    ) async {
+        guard let trace = request.trace else { return }
+        await trace.recorder.record(AttemptTrace(
+            requestID: trace.requestID,
+            platform: request.platform,
+            phase: trace.phase,
+            attempt: attempt,
+            safeURL: TraceSanitizer.safeURL(url),
+            host: PlatformRouter.normalizedHost(url),
+            elapsedMilliseconds: max(0, Int(Date().timeIntervalSince(startedAt) * 1_000)),
+            statusCode: statusCode,
+            contentType: contentType?.components(separatedBy: ";").first,
+            byteCount: byteCount,
+            retryReason: retryReason,
+            outcome: outcome,
+            candidateIndex: trace.candidateIndex,
+            candidateSource: trace.candidateSource
+        ))
     }
 
     public static func defaultHeaders(referer: URL? = nil, purpose: URLPurpose = .page) -> [String: String] {
@@ -377,7 +445,10 @@ public actor HTTPClient {
     private static let redirectStatusCodes: Set<Int> = [301, 302, 303, 307, 308]
 
     private static func makeURLRequest(_ request: HTTPRequest, url: URL) -> URLRequest {
-        var result = URLRequest(url: url, timeoutInterval: request.timeout)
+        let cachePolicy: URLRequest.CachePolicy = request.cacheMode == .reloadIgnoringCache
+            ? .reloadIgnoringLocalAndRemoteCacheData
+            : .reloadIgnoringLocalCacheData
+        var result = URLRequest(url: url, cachePolicy: cachePolicy, timeoutInterval: request.timeout)
         result.httpMethod = request.method.rawValue
         result.httpBody = request.body
         var headers = defaultHeaders(purpose: request.purpose)

@@ -14,28 +14,69 @@ public struct DouyinProvider: MediaProvider {
         (try? PlatformRouter().identify(url)) == .douyin
     }
 
-    public func parse(sourceText: String, sourceURL: URL) async throws -> MediaResult {
+    public func parse(sourceText: String, sourceURL: URL, requestID suppliedRequestID: String? = nil) async throws -> MediaResult {
         do {
-            var response = try await resolver.resolve(
-                sourceURL,
-                platform: .douyin,
-                headers: HTTPClient.defaultHeaders(
-                    referer: URL(string: "https://www.douyin.com/"),
-                    purpose: .page
+            let recorder = ParseTraceRecorder(requestID: suppliedRequestID ?? UUID().uuidString)
+            let requestID = await recorder.requestID
+            func loadPage(_ url: URL, referer: URL, phase: String, bypassCache: Bool = false) async throws -> HTTPResponse {
+                var headers = HTTPClient.defaultHeaders(referer: referer, purpose: .page)
+                if bypassCache {
+                    headers["Cache-Control"] = "no-cache"
+                    headers["Pragma"] = "no-cache"
+                }
+                return try await resolver.resolve(
+                    url,
+                    platform: .douyin,
+                    headers: headers,
+                    cacheMode: bypassCache ? .reloadIgnoringCache : .standard,
+                    trace: NetworkTraceContext(
+                        requestID: requestID,
+                        phase: phase,
+                        recorder: recorder
+                    )
                 )
+            }
+
+            var response = try await loadPage(
+                sourceURL,
+                referer: URL(string: "https://www.douyin.com/")!,
+                phase: "page"
             )
             var page = parser.parse(html: response.text(), pageURL: response.finalURL)
-            if page.stateCount == 0,
-               let slideID = DouyinHTMLParser.shareSlideID(from: response.finalURL),
-               let alternate = URL(string: "https://www.iesdouyin.com/share/note/\(slideID)/") {
-                response = try await resolver.resolve(
-                    alternate,
-                    platform: .douyin,
-                    headers: HTTPClient.defaultHeaders(referer: response.finalURL, purpose: .page)
+            let initialPageAttempts = await recorder.snapshot().filter { $0.phase == "page" }.count
+            if page.stateCount == 0, initialPageAttempts < 3 {
+                response = try await loadPage(
+                    response.finalURL,
+                    referer: response.finalURL,
+                    phase: "page_state_refresh",
+                    bypassCache: true
                 )
                 page = parser.parse(html: response.text(), pageURL: response.finalURL)
             }
-            return try mapper.map(page: page, sourceURL: sourceURL, response: response)
+            if page.stateCount == 0,
+               let slideID = DouyinHTMLParser.shareSlideID(from: response.finalURL),
+               let alternate = URL(string: "https://www.iesdouyin.com/share/note/\(slideID)/") {
+                response = try await loadPage(
+                    alternate,
+                    referer: response.finalURL,
+                    phase: "alternate_page"
+                )
+                page = parser.parse(html: response.text(), pageURL: response.finalURL)
+                let alternateAttempts = await recorder.snapshot().filter { $0.phase == "alternate_page" }.count
+                if page.stateCount == 0, alternateAttempts < 3 {
+                    response = try await loadPage(
+                        response.finalURL,
+                        referer: response.finalURL,
+                        phase: "alternate_state_refresh",
+                        bypassCache: true
+                    )
+                    page = parser.parse(html: response.text(), pageURL: response.finalURL)
+                }
+            }
+            var result = try mapper.map(page: page, sourceURL: sourceURL, response: response)
+            result.debug.requestID = requestID
+            result.debug.attempts = await recorder.snapshot()
+            return result
         } catch {
             throw ProviderParsing.mapNetworkError(error)
         }

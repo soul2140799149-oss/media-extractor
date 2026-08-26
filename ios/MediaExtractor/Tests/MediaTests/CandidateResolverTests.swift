@@ -7,6 +7,45 @@ private actor AttemptRecorder {
     func append(_ url: URL) { URLs.append(url) }
 }
 
+private actor DownloadSequenceTransport: HTTPTransport {
+    private var statuses: [Int]
+    private(set) var URLs: [URL] = []
+
+    init(statuses: [Int]) { self.statuses = statuses }
+
+    func data(for request: URLRequest, maximumBytes: Int) async throws -> (Data, HTTPURLResponse) {
+        throw NetworkError.invalidResponse
+    }
+
+    func download(
+        for request: URLRequest,
+        maximumBytes: Int,
+        progress: @escaping @Sendable (Int64, Int64?) -> Void
+    ) async throws -> (URL, HTTPURLResponse) {
+        URLs.append(request.url!)
+        let status = statuses.removeFirst()
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try Data([0, 0, 0, 24] + Array("ftypisom".utf8) + [0, 0, 0, 0]).write(to: file)
+        return (
+            file,
+            HTTPURLResponse(
+                url: request.url!,
+                statusCode: status,
+                httpVersion: "HTTP/1.1",
+                headerFields: ["Content-Type": "application/octet-stream"]
+            )!
+        )
+    }
+}
+
+private actor RefreshCounter {
+    private(set) var count = 0
+    func next(_ variants: [VideoVariant]) -> [VideoVariant] {
+        count += 1
+        return variants
+    }
+}
+
 @Test func fallsBackFrom403ToNextCandidateInOrder() async throws {
     let candidates = [
         ImageCandidate(id: "first", url: URL(string: "https://p3.douyinpic.com/first?token=secret")!, priority: 10, sourceField: "first"),
@@ -39,4 +78,52 @@ private actor AttemptRecorder {
         } as CandidateResolution<String, ImageCandidate>
     }
     #expect(await recorder.URLs.count == 1)
+}
+
+@Test func refreshesMetadataOnlyAfterDirectCandidatesAreExhausted() async throws {
+    let stale = VideoVariant(
+        id: "stale",
+        url: URL(string: "https://v3.douyinvod.com/stale?token=old")!,
+        sourceField: "video.play_addr",
+        sourceStrategy: "direct_cdn"
+    )
+    let fresh = VideoVariant(
+        id: "fresh",
+        url: URL(string: "https://v6.douyinvod.com/fresh?token=new")!,
+        sourceField: "video.play_addr_h264",
+        sourceStrategy: "direct_cdn"
+    )
+    let transport = DownloadSequenceTransport(statuses: [403, 200])
+    let client = HTTPClient(transport: transport, retryPolicy: .init(maximumAttempts: 1, baseDelay: 0))
+    let refresh = RefreshCounter()
+    let result = try await VideoDownloader(client: client).download(
+        variants: [stale],
+        platform: .douyin,
+        refreshMetadata: { await refresh.next([stale, fresh]) }
+    )
+    defer { try? FileManager.default.removeItem(at: result.value.fileURL) }
+    #expect(result.candidate.id == "fresh")
+    #expect(result.metadataRefreshed)
+    #expect(await refresh.count == 1)
+    #expect(await transport.URLs == [stale.url, fresh.url])
+}
+
+@Test func resolvedImageCacheKeepsPreviewAndSaveOnSameCandidateAndInvalidatesVersion() async {
+    let candidate = ImageCandidate(
+        id: "chosen",
+        url: URL(string: "https://sns-img-bd.xhscdn.com/notes_pre_post/item")!,
+        sourceField: "token.sns-img-bd"
+    )
+    let image = DownloadedImage(
+        data: Data([1, 2, 3]),
+        contentType: "image/jpeg",
+        sourceURL: candidate.url,
+        candidate: candidate
+    )
+    let cache = ImageResolutionCache()
+    let version2 = ImageAsset(id: "asset", index: 0, candidates: [candidate], candidateVersion: "2")
+    await cache.insert(image, for: version2)
+    #expect(await cache.value(for: version2)?.candidate.id == "chosen")
+    let version3 = ImageAsset(id: "asset", index: 0, candidates: [candidate], candidateVersion: "3")
+    #expect(await cache.value(for: version3)?.candidate.id == nil)
 }

@@ -15,17 +15,45 @@ public struct XiaohongshuProvider: MediaProvider {
         (try? PlatformRouter().identify(url)) == .xiaohongshu
     }
 
-    public func parse(sourceText: String, sourceURL: URL) async throws -> MediaResult {
+    public func parse(sourceText: String, sourceURL: URL, requestID suppliedRequestID: String? = nil) async throws -> MediaResult {
         do {
-            var response = try await resolver.resolve(
-                sourceURL,
-                platform: .xiaohongshu,
-                headers: HTTPClient.defaultHeaders(
-                    referer: URL(string: "https://www.xiaohongshu.com/"),
-                    purpose: .page
+            let recorder = ParseTraceRecorder(requestID: suppliedRequestID ?? UUID().uuidString)
+            let requestID = await recorder.requestID
+            func loadPage(_ url: URL, referer: URL, phase: String, bypassCache: Bool = false) async throws -> HTTPResponse {
+                var headers = HTTPClient.defaultHeaders(referer: referer, purpose: .page)
+                if bypassCache {
+                    headers["Cache-Control"] = "no-cache"
+                    headers["Pragma"] = "no-cache"
+                }
+                return try await resolver.resolve(
+                    url,
+                    platform: .xiaohongshu,
+                    headers: headers,
+                    cacheMode: bypassCache ? .reloadIgnoringCache : .standard,
+                    trace: NetworkTraceContext(
+                        requestID: requestID,
+                        phase: phase,
+                        recorder: recorder
+                    )
                 )
+            }
+
+            var response = try await loadPage(
+                sourceURL,
+                referer: URL(string: "https://www.xiaohongshu.com/")!,
+                phase: "page"
             )
             var page = parser.parse(html: response.text(), pageURL: response.finalURL)
+            let initialPageAttempts = await recorder.snapshot().filter { $0.phase == "page" }.count
+            if page.stateCount == 0, initialPageAttempts < 3 {
+                response = try await loadPage(
+                    response.finalURL,
+                    referer: response.finalURL,
+                    phase: "page_state_refresh",
+                    bypassCache: true
+                )
+                page = parser.parse(html: response.text(), pageURL: response.finalURL)
+            }
             if URLSafetyPolicy.isXiaohongshuShortlink(sourceURL),
                URLSafetyPolicy.isXiaohongshuShortlink(response.finalURL),
                page.stateCount == 0 {
@@ -42,18 +70,31 @@ public struct XiaohongshuProvider: MediaProvider {
                     purpose: .page,
                     platform: .xiaohongshu
                 )
-                response = try await resolver.resolve(
+                response = try await loadPage(
                     target,
-                    platform: .xiaohongshu,
-                    headers: HTTPClient.defaultHeaders(referer: response.finalURL, purpose: .page)
+                    referer: response.finalURL,
+                    phase: "embedded_note_page"
                 )
                 page = parser.parse(html: response.text(), pageURL: response.finalURL)
+                let embeddedAttempts = await recorder.snapshot().filter { $0.phase == "embedded_note_page" }.count
+                if page.stateCount == 0, embeddedAttempts < 3 {
+                    response = try await loadPage(
+                        response.finalURL,
+                        referer: response.finalURL,
+                        phase: "embedded_state_refresh",
+                        bypassCache: true
+                    )
+                    page = parser.parse(html: response.text(), pageURL: response.finalURL)
+                }
             }
             if page.targetNoteID == nil,
                !URLSafetyPolicy.isXiaohongshuShortlink(response.finalURL) {
                 throw MediaError.parse("已确认是小红书链接，但没有从页面路径中取得笔记 ID。")
             }
-            return try mapper.map(page: page, sourceURL: sourceURL, response: response)
+            var result = try mapper.map(page: page, sourceURL: sourceURL, response: response)
+            result.debug.requestID = requestID
+            result.debug.attempts = await recorder.snapshot()
+            return result
         } catch {
             throw ProviderParsing.mapNetworkError(error)
         }

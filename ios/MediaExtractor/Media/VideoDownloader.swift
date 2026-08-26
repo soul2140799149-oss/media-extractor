@@ -18,8 +18,58 @@ public actor VideoDownloader {
     public func download(
         variants: [VideoVariant],
         platform: Platform,
+        requestID: String? = nil,
         maximumBytes: Int = 2 * 1024 * 1024 * 1024,
+        refreshMetadata: (@Sendable () async throws -> [VideoVariant])? = nil,
         progress: @escaping @Sendable (DownloadProgress) -> Void = { _ in }
+    ) async throws -> CandidateResolution<DownloadedVideo, VideoVariant> {
+        let recorder = ParseTraceRecorder(requestID: requestID ?? UUID().uuidString)
+        let traceID = await recorder.requestID
+        let initialURLs = Set(variants.map { $0.url.absoluteString })
+        do {
+            var result = try await resolve(
+                variants: variants,
+                platform: platform,
+                requestID: traceID,
+                recorder: recorder,
+                maximumBytes: maximumBytes,
+                progress: progress
+            )
+            result.attempts = await recorder.snapshot()
+            return result
+        } catch let error as MediaError {
+            guard case let .candidateExhausted(reasons) = error,
+                  !reasons.isEmpty,
+                  reasons.allSatisfy({ ["HTTP 403", "HTTP 404", "HTTP 410"].contains($0) }),
+                  let refreshMetadata
+            else { throw error }
+            try Task.checkCancellation()
+            let refreshedCandidates = try await refreshMetadata()
+            let refreshed = refreshedCandidates.filter {
+                !initialURLs.contains($0.url.absoluteString)
+            }
+            guard !refreshed.isEmpty else { throw error }
+            var result = try await resolve(
+                variants: refreshed,
+                platform: platform,
+                requestID: traceID,
+                recorder: recorder,
+                maximumBytes: maximumBytes,
+                progress: progress
+            )
+            result.metadataRefreshed = true
+            result.attempts = await recorder.snapshot()
+            return result
+        }
+    }
+
+    private func resolve(
+        variants: [VideoVariant],
+        platform: Platform,
+        requestID: String,
+        recorder: ParseTraceRecorder,
+        maximumBytes: Int,
+        progress: @escaping @Sendable (DownloadProgress) -> Void
     ) async throws -> CandidateResolution<DownloadedVideo, VideoVariant> {
         let count = variants.count
         return try await resolver.resolve(variants) { candidate, candidateIndex in
@@ -31,7 +81,14 @@ public actor VideoDownloader {
                     purpose: .download,
                     platform: platform,
                     maximumBodyBytes: maximumBytes,
-                    maximumRedirects: 5
+                    maximumRedirects: 5,
+                    trace: NetworkTraceContext(
+                        requestID: requestID,
+                        phase: "video_candidate",
+                        candidateIndex: candidateIndex,
+                        candidateSource: candidate.sourceField,
+                        recorder: recorder
+                    )
                 ),
                 progress: { bytes, expected in
                     progress(DownloadProgress(
