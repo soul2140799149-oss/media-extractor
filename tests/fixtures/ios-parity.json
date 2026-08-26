@@ -1,0 +1,81 @@
+{
+  "douyin": {
+    "author": null,
+    "contentType": "image",
+    "images": [
+      {
+        "candidates": [
+          {
+            "priority": 35,
+            "sourceField": "url_list",
+            "url": "https://p3.douyinpic.com/a.jpg"
+          }
+        ],
+        "index": 0,
+        "liveVideoCandidates": []
+      },
+      {
+        "candidates": [
+          {
+            "priority": 35,
+            "sourceField": "url_list",
+            "url": "https://p3.douyinpic.com/a.jpg"
+          }
+        ],
+        "index": 1,
+        "liveVideoCandidates": []
+      },
+      {
+        "candidates": [
+          {
+            "priority": 35,
+            "sourceField": "url_list",
+            "url": "https://p3.douyinpic.com/b.jpg"
+          }
+        ],
+        "index": 2,
+        "liveVideoCandidates": []
+      }
+    ],
+    "livePhotos": [],
+    "platform": "douyin",
+    "resolvedURL": "https://v.douyin.com/abc/",
+    "sourceURL": "https://v.douyin.com/abc/",
+    "title": "测试图文",
+    "videos": []
+  },
+  "xiaohongshu": {
+    "author": null,
+    "contentType": "image",
+    "images": [
+      {
+        "candidates": [
+          {
+            "priority": 40,
+            "sourceField": "urlDefault",
+            "url": "https://sns-webpic-qc.xhscdn.com/one.webp"
+          }
+        ],
+        "index": 0,
+        "liveVideoCandidates": []
+      },
+      {
+        "candidates": [
+          {
+            "priority": 40,
+            "sourceField": "urlDefault",
+            "url": "https://sns-webpic-qc.xhscdn.com/two.webp"
+          }
+        ],
+        "index": 1,
+        "liveVideoCandidates": []
+      }
+    ],
+    "livePhotos": [],
+    "platform": "xiaohongshu",
+    "resolvedURL": "https://xhslink.com/a",
+    "sourceURL": "https://xhslink.com/a",
+    "title": "本地夹具\n不访问真实平台",
+    "videos": []
+  }
+}
