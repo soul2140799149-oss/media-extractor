@@ -306,7 +306,7 @@ final class ExtractorViewModel: ObservableObject {
             phaseText = "正在保存图片"
             statusMessage = "正在保存第 \(selectedImageIndex + 1) 张图片"
             do {
-                if let livePhoto = result.livePhotos.first(where: { $0.imageIndex == selectedImageIndex }) {
+                if let livePhoto = result.livePhotos.first(where: { $0.imageIndex == self.selectedImageIndex }) {
                     try await saveLivePhotoAsset(
                         livePhoto,
                         result: result,

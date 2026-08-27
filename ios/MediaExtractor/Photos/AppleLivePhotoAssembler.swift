@@ -99,18 +99,14 @@ public actor AppleLivePhotoAssembler {
         stillImageTimeFraction: Double,
         destination: URL
     ) async throws {
+        let writer = try await LivePhotoVideoWriter(
+            source: source,
+            destination: destination,
+            assetIdentifier: assetIdentifier,
+            stillImageTimeFraction: stillImageTimeFraction
+        )
         try await withCheckedThrowingContinuation { continuation in
-            do {
-                let writer = try LivePhotoVideoWriter(
-                    source: source,
-                    destination: destination,
-                    assetIdentifier: assetIdentifier,
-                    stillImageTimeFraction: stillImageTimeFraction
-                )
-                writer.start { result in continuation.resume(with: result) }
-            } catch {
-                continuation.resume(throwing: error)
-            }
+            writer.start { result in continuation.resume(with: result) }
         }
     }
 }
@@ -135,16 +131,17 @@ private final class LivePhotoVideoWriter: @unchecked Sendable {
         destination: URL,
         assetIdentifier: String,
         stillImageTimeFraction: Double
-    ) throws {
+    ) async throws {
         let asset = AVURLAsset(url: source)
-        guard let videoTrack = asset.tracks(withMediaType: .video).first else {
+        guard let videoTrack = try await asset.loadTracks(withMediaType: .video).first else {
             throw MediaError.livePhotoAssemblyFailed("动态资源没有视频轨。")
         }
+        let audioTracks = try await asset.loadTracks(withMediaType: .audio)
         reader = try AVAssetReader(asset: asset)
         writer = try AVAssetWriter(outputURL: destination, fileType: .mov)
 
         var trackPipes: [TrackPipe] = []
-        for track in [videoTrack] + asset.tracks(withMediaType: .audio) {
+        for track in [videoTrack] + audioTracks {
             let output = AVAssetReaderTrackOutput(track: track, outputSettings: nil)
             output.alwaysCopiesSampleData = false
             guard reader.canAdd(output) else {
@@ -152,14 +149,14 @@ private final class LivePhotoVideoWriter: @unchecked Sendable {
             }
             reader.add(output)
 
-            let formatHint = track.formatDescriptions.first as? CMFormatDescription
+            let formatHint = try await track.load(.formatDescriptions).first
             let input = AVAssetWriterInput(
                 mediaType: track.mediaType,
                 outputSettings: nil,
                 sourceFormatHint: formatHint
             )
             input.expectsMediaDataInRealTime = false
-            if track.mediaType == .video { input.transform = track.preferredTransform }
+            if track.mediaType == .video { input.transform = try await track.load(.preferredTransform) }
             guard writer.canAdd(input) else {
                 throw MediaError.livePhotoAssemblyFailed("无法写入动态资源轨道。")
             }
@@ -202,9 +199,10 @@ private final class LivePhotoVideoWriter: @unchecked Sendable {
         }
         writer.add(metadataInput)
 
-        let duration = asset.duration
+        let duration = try await asset.load(.duration)
         stillTime = CMTimeMultiplyByFloat64(duration, multiplier: stillImageTimeFraction)
-        let fps = max(1, Int32(videoTrack.nominalFrameRate.rounded()))
+        let nominalFrameRate = try await videoTrack.load(.nominalFrameRate)
+        let fps = max(1, Int32(nominalFrameRate.rounded()))
         stillDuration = CMTime(value: 1, timescale: fps)
     }
 
