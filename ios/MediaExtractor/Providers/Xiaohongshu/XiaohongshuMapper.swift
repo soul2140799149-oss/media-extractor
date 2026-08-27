@@ -240,7 +240,7 @@ struct XiaohongshuMapper {
             let rightRank = identityRank(right.identityClass)
             return leftRank == rightRank ? left.sourceOrder < right.sourceOrder : leftRank < rightRank
         }
-        let originalIdentities = identities.filter { $0.identityClass.isHighConfidenceOriginal }
+        let originalIdentities = Array(identities.filter { $0.identityClass.isHighConfidenceOriginal }.prefix(2))
         let selectedIdentity = originalIdentities.first ?? identities.first
         let resourcePath = selectedIdentity?.resourcePath
         for (identityIndex, identity) in originalIdentities.enumerated() {
@@ -269,7 +269,7 @@ struct XiaohongshuMapper {
         resourceID = resourceID ?? ProviderParsing.firstText(image, keys: "traceId", "id", "imageId", "urlId")
         var combined = candidates + generated
         for candidateIndex in combined.indices { combined[candidateIndex].resourceID = resourceID }
-        combined = ProviderParsing.rankImageCandidates(combined, limit: 20)
+        combined = ProviderParsing.rankImageCandidates(combined, limit: 32)
         var live: [VideoVariant] = []
         let typeHint = ProviderParsing.firstText(image, keys: "type", "imageType", "mediaType")?.lowercased() ?? ""
         let isLive = ProviderParsing.bool(image, keys: "livePhoto", "isLivePhoto", "dynamic", "isDynamic") == true

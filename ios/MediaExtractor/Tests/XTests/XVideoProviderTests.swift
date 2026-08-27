@@ -10,7 +10,7 @@ private actor XFixtureTransport: HTTPTransport {
         responses = [(200, ["Content-Type": "application/json"], try JSONSerialization.data(withJSONObject: object))]
     }
 
-    init(_ objects: [Any]) throws {
+    init(objects: [Any]) throws {
         responses = try objects.map {
             (200, ["Content-Type": "application/json"], try JSONSerialization.data(withJSONObject: $0))
         }
@@ -174,7 +174,7 @@ func parsesEverySupportedXStatusPath(value: String) {
             ]]],
         ]],
     ]
-    let transport = try XFixtureTransport([empty, video])
+    let transport = try XFixtureTransport(objects: [empty, video])
     let provider = XVideoProvider(client: HTTPClient(transport: transport, retryPolicy: .init(maximumAttempts: 1, baseDelay: 0)))
     let source = URL(string: "https://x.com/user/status/1964084223871971826")!
     let result = try await provider.parse(sourceText: source.absoluteString, sourceURL: source)
