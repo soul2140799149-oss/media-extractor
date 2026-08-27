@@ -160,7 +160,8 @@ private actor DouyinPageTransport: HTTPTransport {
     #expect(asset?.diagnosticVariants.first?.watermarkRisk == .unknown)
     #expect(asset?.diagnosticVariants.first?.provenance == .douyinDownloadAddr)
     #expect(asset?.variants.count == 1)
-    #expect(VideoCandidatePolicy.saveable(asset?.downloadVariants ?? [], platform: .douyin).isEmpty)
+    let saveable = VideoCandidatePolicy.saveable(asset?.downloadVariants ?? [], platform: .douyin)
+    #expect(saveable.isEmpty)
 }
 
 @Test func onlyKnownWatermarkedSourceProducesNoSelectableVariant() {
