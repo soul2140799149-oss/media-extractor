@@ -192,6 +192,12 @@ private final class LivePhotoVideoWriter: @unchecked Sendable {
         let input: AVAssetWriterInput
         let output: AVAssetReaderTrackOutput
         let queue: DispatchQueue
+
+        init(input: AVAssetWriterInput, output: AVAssetReaderTrackOutput, queue: DispatchQueue) {
+            self.input = input
+            self.output = output
+            self.queue = queue
+        }
     }
 
     private let reader: AVAssetReader
