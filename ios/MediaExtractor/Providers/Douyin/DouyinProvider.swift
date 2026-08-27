@@ -45,6 +45,7 @@ public struct DouyinProvider: MediaProvider {
             var page = parser.parse(html: response.text(), pageURL: response.finalURL)
             let initialPageAttempts = await recorder.snapshot().filter { $0.phase == "page" }.count
             if page.stateCount == 0, initialPageAttempts < 3 {
+                try await Task.sleep(nanoseconds: 350_000_000)
                 response = try await loadPage(
                     response.finalURL,
                     referer: response.finalURL,
@@ -64,6 +65,7 @@ public struct DouyinProvider: MediaProvider {
                 page = parser.parse(html: response.text(), pageURL: response.finalURL)
                 let alternateAttempts = await recorder.snapshot().filter { $0.phase == "alternate_page" }.count
                 if page.stateCount == 0, alternateAttempts < 3 {
+                    try await Task.sleep(nanoseconds: 350_000_000)
                     response = try await loadPage(
                         response.finalURL,
                         referer: response.finalURL,

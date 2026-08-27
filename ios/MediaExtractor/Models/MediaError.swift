@@ -29,6 +29,7 @@ public enum MediaError: Error, Equatable, Sendable {
     case videoSaveFailed(String)
     case webFallbackRequired(String)
     case noCleanVideo
+    case noVerifiedCleanCandidate
     case cancelled
 }
 
@@ -41,7 +42,7 @@ extension MediaError {
             if [403, 404, 410].contains(status) { return .candidateExpired }
             return .accessRestricted
         case .candidateExhausted: return .candidateExpired
-        case .unsupportedURL, .invalidURL, .parse, .missingMedia, .webFallbackRequired, .noCleanVideo:
+        case .unsupportedURL, .invalidURL, .parse, .missingMedia, .webFallbackRequired, .noCleanVideo, .noVerifiedCleanCandidate:
             return .deterministicParse
         case .invalidContentType, .mediaValidation: return .validation
         case .permissionDenied: return .permission
@@ -70,6 +71,7 @@ extension MediaError: LocalizedError {
         case let .videoSaveFailed(message): message
         case let .webFallbackRequired(message): message
         case .noCleanVideo: "只找到了已知带水印的视频源；为避免静默保存水印版，应用已停止。"
+        case .noVerifiedCleanCandidate: "没有可验证的可信无水印候选；应用不会退回展示图或已知水印源。"
         case .cancelled: "任务已取消。"
         }
     }

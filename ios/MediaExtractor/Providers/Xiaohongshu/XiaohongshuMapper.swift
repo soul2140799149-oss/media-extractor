@@ -1,11 +1,9 @@
 import Foundation
 
 struct XiaohongshuMapper {
-    static let candidateSelectionVersion = 2
-    private static let resourcePrefixes = [
-        ["oss-sg", "notes_pre_post"], ["oss-sg", "spectrum"],
-        ["note_pre_post_uhdr"], ["notes_uhdr"], ["notes_pre_post"],
-        ["note_pre_post"], ["spectrum"],
+    static let candidateSelectionVersion = 3
+    private static let resourceRoots: Set<String> = [
+        "notes_pre_post", "note_pre_post_uhdr", "notes_uhdr", "spectrum",
     ]
 
     func map(
@@ -103,7 +101,13 @@ struct XiaohongshuMapper {
         let headers = HTTPClient.defaultHeaders(referer: referer, purpose: .image)
         guard let image = value as? [String: Any] else {
             let candidates = ProviderParsing.mediaURLs(in: value, forceHTTPS: true).enumerated().map { order, url in
-                ImageCandidate(id: "xhs-image-\(index)-\(order)", url: url, priority: 95, headers: headers, sourceField: "imageList.item", isKnownWatermarkedSource: suspectedDiscovery || isProcessedDisplayURL(url))
+                ImageCandidate(
+                    id: "xhs-image-\(index)-\(order)", url: url, priority: 95,
+                    headers: headers, sourceField: "imageList.item",
+                    isKnownWatermarkedSource: suspectedDiscovery || isProcessedDisplayURL(url),
+                    provenance: .xhsPreview, mirrorIndex: order,
+                    selectionVersion: Self.candidateSelectionVersion
+                )
             }
             return candidates.isEmpty ? nil : ImageAsset(
                 index: index,
@@ -122,6 +126,7 @@ struct XiaohongshuMapper {
                 guard let info = rawInfo as? [String: Any] else { continue }
                 let scene = ProviderParsing.firstText(info, keys: "imageScene") ?? "unknown"
                 let upper = scene.uppercased()
+                let isOriginalScene = upper.contains("ORI") || upper.contains("ORIGINAL") || upper.contains("RAW")
                 let priority: Int
                 if upper.contains("ORI") || upper.contains("ORIGINAL") { priority = 5 }
                 else if upper.contains("RAW") { priority = 7 }
@@ -143,7 +148,11 @@ struct XiaohongshuMapper {
                         resourceID: resourceID,
                         fileID: explicitFileID,
                         dataSize: ProviderParsing.firstInt(info, keys: "fileSize", "data_size") ?? ProviderParsing.firstInt(image, keys: "fileSize"),
-                        isKnownWatermarkedSource: suspectedDiscovery || upper.contains("H5_DTL") || isProcessedDisplayURL(url)
+                        isOriginal: isOriginalScene,
+                        isKnownWatermarkedSource: suspectedDiscovery || upper.contains("H5_DTL") || isProcessedDisplayURL(url),
+                        provenance: isOriginalScene ? .xhsInfoOriginal : .xhsPreview,
+                        mirrorIndex: mirror,
+                        selectionVersion: Self.candidateSelectionVersion
                     ))
                 }
             }
@@ -161,7 +170,10 @@ struct XiaohongshuMapper {
                     resourceID: resourceID,
                     fileID: explicitFileID,
                     dataSize: ProviderParsing.firstInt(image, keys: "fileSize", "data_size"),
-                    isKnownWatermarkedSource: suspectedDiscovery || isProcessedDisplayURL(url)
+                    isKnownWatermarkedSource: suspectedDiscovery || isProcessedDisplayURL(url),
+                    provenance: field == "urlDefault" ? .xhsURLDefault : .xhsPreview,
+                    mirrorIndex: mirror,
+                    selectionVersion: Self.candidateSelectionVersion
                 ))
             }
         }
@@ -185,7 +197,11 @@ struct XiaohongshuMapper {
                     fileID: explicitFileID,
                     dataSize: original.dataSize,
                     isOriginal: true,
-                    isKnownWatermarkedSource: false
+                    isKnownWatermarkedSource: false,
+                    watermarkRisk: .clean,
+                    provenance: .xhsGeneratedOriginal,
+                    mirrorIndex: offset,
+                    selectionVersion: Self.candidateSelectionVersion
                 )
             }
             break
@@ -204,7 +220,11 @@ struct XiaohongshuMapper {
                     sourceField: named.name.replacingOccurrences(of: "token.", with: "file_id."),
                     resourceID: explicitFileID,
                     fileID: explicitFileID,
-                    isOriginal: true
+                    isOriginal: true,
+                    watermarkRisk: .clean,
+                    provenance: .xhsGeneratedOriginal,
+                    mirrorIndex: offset,
+                    selectionVersion: Self.candidateSelectionVersion
                 )
             }
         }
@@ -219,9 +239,23 @@ struct XiaohongshuMapper {
         if isLive, let stream = image["stream"] as? [String: Any], let h264 = stream["h264"] as? [Any] {
             for (entryIndex, rawEntry) in h264.enumerated() {
                 guard let entry = rawEntry as? [String: Any] else { continue }
-                let value = entry["masterUrl"] ?? entry["backupUrls"]
-                live += ProviderParsing.mediaURLs(in: value).enumerated().map { mirror, url in
-                    VideoVariant(id: "xhs-live-\(index)-\(entryIndex)-\(mirror)", url: url, codec: "h264", priority: 30, headers: HTTPClient.defaultHeaders(referer: referer, purpose: .video), sourceField: "stream.h264.masterUrl", resourceID: resourceID)
+                let values: [(String, Any?)] = [
+                    ("masterUrl", entry["masterUrl"] ?? entry["master_url"] ?? entry["url"]),
+                    ("backupUrls", entry["backupUrls"] ?? entry["backup_urls"]),
+                ]
+                for (field, value) in values {
+                    live += ProviderParsing.mediaURLs(in: value).enumerated().map { mirror, url in
+                        let mirrorIndex = field == "masterUrl" ? 0 : mirror + 1
+                        return VideoVariant(
+                            id: "xhs-live-\(index)-\(entryIndex)-\(field)-\(mirror)", url: url,
+                            codec: "h264", priority: 30,
+                            headers: HTTPClient.defaultHeaders(referer: referer, purpose: .video),
+                            sourceField: "stream.h264.\(field)", resourceID: resourceID,
+                            watermarkRisk: xhsWatermarkRisk(url), provenance: .xhsStreamTranscode,
+                            mirrorGroupID: "xhs-live-\(index)-\(entryIndex)", mirrorIndex: mirrorIndex,
+                            selectionVersion: Self.candidateSelectionVersion
+                        )
+                    }
                 }
             }
         }
@@ -248,9 +282,34 @@ struct XiaohongshuMapper {
         let videoHeaders = HTTPClient.defaultHeaders(referer: referer, purpose: .video)
         var preview: [VideoVariant] = []
         var download: [VideoVariant] = []
+        if let key = ProviderParsing.firstText(consumer, keys: "originVideoKey"),
+           let originURL = legacyVideoURL(key) {
+            let risk = xhsWatermarkRisk(originURL)
+            let origin = VideoVariant(
+                id: "xhs-video-origin-key",
+                url: originURL,
+                codec: "h264",
+                priority: 0,
+                headers: videoHeaders,
+                sourceField: "video.consumer.originVideoKey",
+                resourceID: resourceID,
+                progressive: true,
+                watermarkRisk: risk,
+                provenance: .xhsOriginVideoKey,
+                classifierReason: risk == .watermarked ? ["explicit_watermark_marker"] : ["origin_video_key"],
+                status: risk == .watermarked ? "explicit_watermarked" : "eligible_playback",
+                sourceStrategy: "xhs_origin_video_key",
+                mirrorGroupID: "xhs-origin-video-key",
+                mirrorIndex: 0,
+                selectionVersion: Self.candidateSelectionVersion
+            )
+            preview.append(origin)
+            download.append(origin)
+        }
         let groups: [(String, Int, Int, String)] = [
-            ("h264", 10, 10, "h264"), ("origin", 20, 20, "origin"),
-            ("h265", 30, 30, "h265"), ("av1", 40, 40, "av1"), ("h266", 50, 50, "h266"),
+            ("origin", 10, 10, "origin"), ("h264", 20, 20, "h264"),
+            ("h265", 30, 30, "h265"), ("hevc", 32, 32, "h265"),
+            ("av1", 40, 40, "av1"), ("mp4", 45, 45, "h264"), ("h266", 50, 50, "h266"),
         ]
         for (group, previewPriority, downloadPriority, defaultCodec) in groups {
             for (entryIndex, entry) in streamEntries(stream[group]).enumerated() {
@@ -267,32 +326,41 @@ struct XiaohongshuMapper {
                 ]
                 for (field, value) in fields {
                     for (mirror, url) in ProviderParsing.mediaURLs(in: value).enumerated() {
+                        let mirrorIndex = field == "masterUrl" ? 0 : mirror + 1
                         let commonID = "xhs-video-\(group)-\(entryIndex)-\(field)-\(mirror)"
                         let progressive = !isHLS(url)
-                        preview.append(VideoVariant(id: commonID + "-preview", url: url, quality: quality, width: width, height: height, codec: codec, bitrate: bitrate, fps: fps, dataSize: dataSize, priority: previewPriority, headers: videoHeaders, sourceField: "video.media.stream.\(group).\(field)", resourceID: resourceID, progressive: progressive))
-                        download.append(VideoVariant(id: commonID + "-download", url: url, quality: quality, width: width, height: height, codec: codec, bitrate: bitrate, fps: fps, dataSize: dataSize, priority: downloadPriority, headers: videoHeaders, sourceField: "video.media.stream.\(group).\(field)", resourceID: resourceID, progressive: progressive))
+                        let sourceField = "video.media.stream.\(group).\(field)"
+                        let provenance: CandidateProvenance = group == "origin" ? .xhsStreamOrigin : .xhsStreamTranscode
+                        let risk = xhsWatermarkRisk(url)
+                        let common = VideoVariant(
+                            id: commonID, url: url, quality: quality, width: width, height: height,
+                            codec: codec, bitrate: bitrate, fps: fps, dataSize: dataSize,
+                            priority: previewPriority, headers: videoHeaders, sourceField: sourceField,
+                            resourceID: resourceID, progressive: progressive, watermarkRisk: risk,
+                            provenance: provenance,
+                            classifierReason: risk == .watermarked ? ["explicit_watermark_marker"] : [group == "origin" ? "stream_origin" : "stream_transcode"],
+                            status: risk == .watermarked ? "explicit_watermarked" : "eligible_playback",
+                            sourceStrategy: group == "origin" ? "xhs_stream_origin" : "xhs_stream_transcode",
+                            mirrorGroupID: "xhs-stream-\(group)-\(entryIndex)",
+                            qualityGroupID: "xhs-stream-\(group)-\(entryIndex)",
+                            mirrorIndex: mirrorIndex,
+                            selectionVersion: Self.candidateSelectionVersion
+                        )
+                        preview.append(common)
+                        var downloadCandidate = common
+                        downloadCandidate.id += "-download"
+                        downloadCandidate.priority = downloadPriority
+                        download.append(downloadCandidate)
                     }
                 }
             }
         }
-        if preview.isEmpty,
-           let key = ProviderParsing.firstText(consumer, keys: "originVideoKey"),
-           let legacyURL = legacyVideoURL(key) {
-            let legacy = VideoVariant(
-                id: "xhs-video-legacy",
-                url: legacyURL,
-                codec: "h264",
-                priority: 90,
-                headers: videoHeaders,
-                sourceField: "video.consumer.originVideoKey",
-                resourceID: resourceID,
-                progressive: true
-            )
-            preview = [legacy]
-            download = [legacy]
-        }
-        preview = ProviderParsing.rankVideoVariants(preview, limit: 24)
-        download = ProviderParsing.rankVideoVariants(download, limit: 24)
+        preview = ProviderParsing.rankVideoVariants(
+            VideoCandidatePolicy.selectable(preview, platform: .xiaohongshu), limit: 24
+        )
+        download = ProviderParsing.rankVideoVariants(
+            VideoCandidatePolicy.selectable(download, platform: .xiaohongshu), limit: 24
+        )
         guard !preview.isEmpty else { return nil }
         let imageHeaders = HTTPClient.defaultHeaders(referer: referer, purpose: .image)
         var posters: [ImageCandidate] = []
@@ -327,7 +395,8 @@ struct XiaohongshuMapper {
             downloadVariants: download,
             posterCandidates: ProviderParsing.rankImageCandidates(posters),
             resourceID: resourceID,
-            candidateVersion: "xiaohongshu-video-v2"
+            candidateVersion: "xiaohongshu-video-v3",
+            diagnosticVariants: ProviderParsing.rankVideoVariants(preview + download, limit: 48)
         )
     }
 
@@ -360,10 +429,8 @@ struct XiaohongshuMapper {
             .split(separator: "!", maxSplits: 1).first.map(String.init) ?? ""
         guard safeToken(rawPath) else { return nil }
         let parts = rawPath.split(separator: "/").map(String.init)
-        for prefix in Self.resourcePrefixes {
-            if let index = parts.firstConsecutiveIndex(of: prefix) {
-                return parts[index...].joined(separator: "/")
-            }
+        if let index = parts.firstIndex(where: { Self.resourceRoots.contains($0) }) {
+            return parts[index...].joined(separator: "/")
         }
         return nil
     }
@@ -372,11 +439,15 @@ struct XiaohongshuMapper {
         guard safeToken(token) else { return [] }
         return [
             ("token.sns-img-bd", URL(string: "https://sns-img-bd.xhscdn.com/\(token)")!),
-            ("token.sns-img-qc", URL(string: "https://sns-img-qc.xhscdn.com/\(token)")!),
             ("token.sns-img-hw", URL(string: "https://sns-img-hw.xhscdn.com/\(token)")!),
+            ("token.sns-img-qc", URL(string: "https://sns-img-qc.xhscdn.com/\(token)")!),
+            ("token.sns-img-bd-jpg", URL(string: "https://sns-img-bd.xhscdn.com/\(token)?imageView2/2/w/0/format/jpg")!),
+            ("token.sns-img-hw-jpg", URL(string: "https://sns-img-hw.xhscdn.com/\(token)?imageView2/2/w/0/format/jpg")!),
+            ("token.sns-img-qc-jpg", URL(string: "https://sns-img-qc.xhscdn.com/\(token)?imageView2/2/w/0/format/jpg")!),
             ("token.ci-original", URL(string: "https://ci.xiaohongshu.com/\(token)")!),
-            ("token.ci-jpeg", URL(string: "https://ci.xiaohongshu.com/\(token)?imageView2/format/jpeg")!),
             ("token.ci-png", URL(string: "https://ci.xiaohongshu.com/\(token)?imageView2/format/png")!),
+            ("token.ci-jpeg", URL(string: "https://ci.xiaohongshu.com/\(token)?imageView2/format/jpeg")!),
+            ("token.ci-heic", URL(string: "https://ci.xiaohongshu.com/\(token)?imageView2/format/heic")!),
         ]
     }
 
@@ -392,6 +463,12 @@ struct XiaohongshuMapper {
     private func isProcessedDisplayURL(_ url: URL) -> Bool {
         let host = PlatformRouter.normalizedHost(url)
         return host.contains("webpic") || url.absoluteString.contains("!")
+    }
+
+    private func xhsWatermarkRisk(_ url: URL) -> WatermarkRisk {
+        let value = url.absoluteString.lowercased()
+        let markers = ["watermark=1", "playwm", "/watermark/", "/mps/logo/", "owner_watermark"]
+        return markers.contains(where: value.contains) ? .watermarked : .clean
     }
 
     private func streamEntries(_ value: Any?, maximumDepth: Int = 5, maximumNodes: Int = 200) -> [[String: Any]] {

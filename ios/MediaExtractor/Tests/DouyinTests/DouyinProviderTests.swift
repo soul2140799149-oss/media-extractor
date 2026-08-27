@@ -110,7 +110,29 @@ private actor DouyinPageTransport: HTTPTransport {
     #expect(asset?.variants.contains { $0.watermarkRisk == .unknown } == true)
     #expect(asset?.variants.contains { $0.watermarkRisk == .watermarked } == false)
     #expect(asset?.diagnosticVariants.filter { $0.watermarkRisk == .watermarked }.count == 2)
-    #expect(asset?.diagnosticVariants.first { $0.sourceField.contains("download_addr") }?.classifierReason.contains("source_download_addr") == true)
+    #expect(asset?.diagnosticVariants.first { $0.sourceField.contains("download_addr") }?.classifierReason.contains("url_mps_logo") == true)
+}
+
+@Test func playAddrWithoutWatermarkZeroRemainsCleanPreferred() {
+    let video: [String: Any] = ["video": [
+        "bit_rate": [["play_addr": ["url_list": ["https://v3.douyinvod.com/signed/no-extension?token=opaque"]]]],
+        "play_addr_h264": ["url_list": ["https://v6.douyinvod.com/root/signed?token=opaque"]],
+    ]]
+    let asset = DouyinMapper().videoAsset(from: video, referer: URL(string: "https://www.douyin.com/video/1")!)
+    #expect(asset?.variants.count == 2)
+    #expect(asset?.variants.allSatisfy { $0.watermarkRisk == .clean } == true)
+    #expect(asset?.variants.allSatisfy { $0.url.query?.contains("watermark=0") != true } == true)
+    #expect(asset?.variants.first?.provenance == .douyinBitRatePlayAddr)
+}
+
+@Test func unmarkedDownloadAddrIsUnknownButStrictlyExcluded() {
+    let video: [String: Any] = ["video": [
+        "download_addr": ["url_list": ["https://v3.douyinvod.com/download/signed?token=opaque"]],
+    ]]
+    let asset = DouyinMapper().videoAsset(from: video, referer: URL(string: "https://www.douyin.com/video/1")!)
+    #expect(asset?.diagnosticVariants.first?.watermarkRisk == .unknown)
+    #expect(asset?.diagnosticVariants.first?.provenance == .douyinDownloadAddr)
+    #expect(asset?.variants.isEmpty == true)
 }
 
 @Test func onlyKnownWatermarkedSourceProducesNoSelectableVariant() {

@@ -1,0 +1,14 @@
+{
+  "item": {
+    "images": [{
+      "watermark_free_download_url_list": ["https://p3.douyinpic.com/free-a", "https://p6.douyinpic.com/free-b"],
+      "origin_image": {"url_list": ["https://p9.douyinpic.com/origin"]},
+      "display_image": {"url_list": ["https://p3.douyinpic.com/display"]},
+      "owner_watermark_image": {"url_list": ["https://p3.douyinpic.com/owner-watermark"]}
+    }]
+  },
+  "expected": {
+    "sourceFields": ["watermark_free_download_url_list", "watermark_free_download_url_list", "origin_image", "display_image", "owner_watermark_image"],
+    "strictFirstProvenance": "douyinWatermarkFreeImage"
+  }
+}

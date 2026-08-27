@@ -1,0 +1,9 @@
+{
+  "state": {
+    "note": {"noteDetailMap": {
+      "other": {"note": {"noteId": "other", "title": "wrong", "imageList": [{"url": "https://sns-webpic-qc.xhscdn.com/notes_pre_post/other!preview"}]}},
+      "wanted": {"note": {"noteId": "wanted", "title": "target", "imageList": [{"url": "https://sns-webpic-qc.xhscdn.com/notes_pre_post/wanted!preview"}]}}
+    }}
+  },
+  "expected": {"targetNoteID": "wanted", "title": "target"}
+}

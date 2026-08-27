@@ -2,8 +2,16 @@ import Foundation
 
 public enum VideoCandidatePolicy {
     public static func selectable(_ variants: [VideoVariant], platform: Platform) -> [VideoVariant] {
-        guard platform == .douyin else { return variants }
-        return variants.filter { $0.watermarkRisk != .watermarked }
+        variants.filter { candidate in
+            guard candidate.watermarkRisk != .watermarked else { return false }
+            if platform == .douyin {
+                let provenance = candidate.provenance == .unknown
+                    ? CandidateProvenance.infer(sourceField: candidate.sourceField)
+                    : candidate.provenance
+                return provenance != .douyinDownloadAddr
+            }
+            return true
+        }
     }
 
     public static func preferredForSave(
@@ -18,5 +26,18 @@ public enum VideoCandidatePolicy {
             result.append(candidate)
         }
         return selectable(result, platform: platform)
+    }
+}
+
+public enum ImageCandidatePolicy {
+    public static func selectable(_ candidates: [ImageCandidate], platform: Platform) -> [ImageCandidate] {
+        candidates.filter { candidate in
+            guard candidate.watermarkRisk != .watermarked, !candidate.isKnownWatermarkedSource else { return false }
+            guard platform == .xiaohongshu else { return true }
+            let provenance = candidate.provenance == .unknown
+                ? CandidateProvenance.infer(sourceField: candidate.sourceField)
+                : candidate.provenance
+            return provenance == .xhsInfoOriginal || provenance == .xhsGeneratedOriginal
+        }
     }
 }

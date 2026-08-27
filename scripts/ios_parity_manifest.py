@@ -8,6 +8,18 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = ROOT / "tests" / "fixtures"
 MANIFEST = FIXTURES / "ios-parity.json"
+CANDIDATE_FIXTURES = [
+    "douyin_gallery_watermark_free.json",
+    "douyin_video_multimirror.json",
+    "douyin_video_download_addr_watermark.json",
+    "douyin_video_octet_ftyp.json",
+    "xhs_note_display_url_default.json",
+    "xhs_note_notes_pre_post.json",
+    "xhs_note_spectrum.json",
+    "xhs_note_video_origin_key.json",
+    "xhs_note_video_stream_backups.json",
+    "xhs_multi_note_detail_map.json",
+]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
@@ -84,12 +96,21 @@ def build_manifest() -> dict:
     }
 
 
+def validate_candidate_fixtures() -> None:
+    for filename in CANDIDATE_FIXTURES:
+        path = FIXTURES / filename
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(payload, dict) or not isinstance(payload.get("expected"), dict):
+            raise ValueError(f"invalid candidate parity fixture: {filename}")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--check", action="store_true")
     args = parser.parse_args()
     generated = build_manifest()
     if args.check:
+        validate_candidate_fixtures()
         current = json.loads(MANIFEST.read_text(encoding="utf-8"))
         if current != generated:
             print("ios-parity.json is out of date")

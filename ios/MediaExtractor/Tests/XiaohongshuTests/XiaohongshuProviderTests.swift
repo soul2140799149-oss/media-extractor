@@ -150,18 +150,19 @@ func extractsSupportedNoteIDPaths(value: String) {
     let fields = result.images[0].candidates.map(\.sourceField)
     #expect(fields.first == "token.sns-img-bd")
     #expect(Set(fields).isSuperset(of: ["infoList.WB_PRV", "urlDefault", "urlPre", "url", "token.sns-img-bd", "token.ci-jpeg"]))
-    #expect(Array(fields.prefix(6)) == [
-        "token.sns-img-bd", "token.sns-img-qc", "token.sns-img-hw",
-        "token.ci-original", "token.ci-jpeg", "token.ci-png",
+    #expect(Array(fields.prefix(10)) == [
+        "token.sns-img-bd", "token.sns-img-hw", "token.sns-img-qc",
+        "token.sns-img-bd-jpg", "token.sns-img-hw-jpg", "token.sns-img-qc-jpg",
+        "token.ci-original", "token.ci-png", "token.ci-jpeg", "token.ci-heic",
     ])
-    #expect(result.images[0].candidateVersion == "2")
+    #expect(result.images[0].candidateVersion == "3")
     #expect(result.images[0].livePhotoVideoCandidates.count == 1)
     #expect(result.livePhotos.count == 1)
 }
 
 @Test func resourcePathExtractionIsStrictAndRemovesKnownTemplate() {
     let mapper = XiaohongshuMapper()
-    #expect(mapper.resourceToken(from: URL(string: "https://sns-webpic-qc.xhscdn.com/prefix/oss-sg/notes_pre_post/abc!nd_dft_wlteh_webp_3?x=1#f")!) == "oss-sg/notes_pre_post/abc")
+    #expect(mapper.resourceToken(from: URL(string: "https://sns-webpic-qc.xhscdn.com/prefix/oss-sg/notes_pre_post/abc!nd_dft_wlteh_webp_3?x=1#f")!) == "notes_pre_post/abc")
     #expect(mapper.resourceToken(from: URL(string: "https://sns-webpic-qc.xhscdn.com/prefix/notes_pre_post/a%2Fb!webp")!) == "notes_pre_post/a/b")
     #expect(mapper.resourceToken(from: URL(string: "https://sns-webpic-qc.xhscdn.com/arbitrary/path")!) == nil)
     #expect(mapper.resourceToken(from: URL(string: "https://evil.example/notes_pre_post/a")!) == nil)
@@ -179,11 +180,11 @@ func extractsSupportedNoteIDPaths(value: String) {
         referer: URL(string: "https://www.xiaohongshu.com/explore/1")!
     )
     #expect(asset?.candidates.first?.sourceField == "token.sns-img-bd")
-    #expect(asset?.candidates.firstIndex(where: { $0.sourceField == "infoList.WB_DFT" }) ?? -1 >= 6)
+    #expect(asset?.candidates.firstIndex(where: { $0.sourceField == "infoList.WB_DFT" }) ?? -1 >= 10)
     #expect(asset?.candidates.last?.isKnownWatermarkedSource == true)
 }
 
-@Test func generated404FallsBackToProcessedDisplayInDeclaredOrder() async throws {
+@Test func strictSelectionDoesNotFallBackToProcessedDisplay() async {
     let image: [String: Any] = [
         "infoList": [["imageScene": "WB_DFT", "url": "https://sns-webpic-qc.xhscdn.com/notes_pre_post/item!nd_dft_wlteh_webp_3"]],
     ]
@@ -193,19 +194,20 @@ func extractsSupportedNoteIDPaths(value: String) {
         referer: URL(string: "https://www.xiaohongshu.com/explore/1")!
     ))
     let recorder = XHSAttemptRecorder()
-    let result = try await MediaCandidateResolver().resolve(asset.candidates) { candidate, _ in
-        await recorder.append(candidate.sourceField)
-        if candidate.sourceField.hasPrefix("token.") {
+    let strictCandidates = ImageCandidatePolicy.selectable(asset.candidates, platform: .xiaohongshu)
+    await #expect(throws: MediaError.self) {
+        _ = try await MediaCandidateResolver().resolve(strictCandidates) { candidate, _ in
+            await recorder.append(candidate.sourceField)
             throw NetworkError.httpStatus(404, "text/html")
-        }
-        return candidate.sourceField
+        } as CandidateResolution<String, ImageCandidate>
     }
     let attempted = await recorder.sources
-    #expect(result.value == "infoList.WB_DFT")
-    #expect(Array(attempted.prefix(6)) == [
-        "token.sns-img-bd", "token.sns-img-qc", "token.sns-img-hw",
-        "token.ci-original", "token.ci-jpeg", "token.ci-png",
+    #expect(attempted == [
+        "token.sns-img-bd", "token.sns-img-hw", "token.sns-img-qc",
+        "token.sns-img-bd-jpg", "token.sns-img-hw-jpg", "token.sns-img-qc-jpg",
+        "token.ci-original", "token.ci-png", "token.ci-jpeg", "token.ci-heic",
     ])
+    #expect(!attempted.contains("infoList.WB_DFT"))
 }
 
 @Test func retriesIncompleteXHS200PageOnceWithoutCache() async throws {
@@ -278,7 +280,7 @@ func extractsSupportedNoteIDPaths(value: String) {
     #expect(result.images[0].candidates.contains { $0.url.lastPathComponent == "target" })
 }
 
-@Test func rootVideoWinsOverGalleryAndH264LeadsPreviewAndDownload() throws {
+@Test func rootVideoWinsOverGalleryAndOriginStreamLeadsPreviewAndDownload() throws {
     let note: [String: Any] = [
         "noteId": "wanted",
         "imageList": [["urlDefault": "https://sns-webpic-qc.xhscdn.com/notes_pre_post/cover!webp"]],
@@ -289,8 +291,8 @@ func extractsSupportedNoteIDPaths(value: String) {
     ]
     let result = try xhsFixtureResult(try xhsHTML(["note": ["noteDetailMap": ["wanted": ["note": note]]]]), finalURL: URL(string: "https://www.xiaohongshu.com/explore/wanted")!)
     #expect(result.images.isEmpty)
-    #expect(result.videos[0].variants.first?.codec == "h264")
-    #expect(result.videos[0].downloadVariants.first?.codec == "h264")
+    #expect(result.videos[0].variants.first?.provenance == .xhsStreamOrigin)
+    #expect(result.videos[0].downloadVariants.first?.provenance == .xhsStreamOrigin)
     #expect(result.videos[0].posterCandidates.first?.sourceField == "imageList[0].urlDefault")
 }
 
@@ -314,10 +316,13 @@ func extractsSupportedNoteIDPaths(value: String) {
     #expect(variants.first { $0.codec == "h264" }?.fps == 30)
 }
 
-@Test func fallsBackToLegacyOriginVideoKeyOnlyWithoutModernStreams() throws {
+@Test func originVideoKeyIsFirstEvenWhenModernStreamsExist() throws {
     let note: [String: Any] = [
         "noteId": "wanted",
-        "video": ["consumer": ["originVideoKey": "legacy/path/video.mp4"]],
+        "video": [
+            "consumer": ["originVideoKey": "legacy/path/video.mp4"],
+            "media": ["stream": ["h264": [["masterUrl": "https://sns-video-qc.xhscdn.com/transcode.mp4"]]]],
+        ],
     ]
     let result = try xhsFixtureResult(
         try xhsHTML(["note": ["noteDetailMap": ["wanted": ["note": note]]]]),
@@ -325,6 +330,24 @@ func extractsSupportedNoteIDPaths(value: String) {
     )
     #expect(result.videos[0].variants.first?.url.absoluteString == "https://sns-video-bd.xhscdn.com/legacy/path/video.mp4")
     #expect(result.videos[0].variants.first?.sourceField == "video.consumer.originVideoKey")
+    #expect(result.videos[0].variants.first?.provenance == .xhsOriginVideoKey)
+    #expect(result.videos[0].variants.count == 2)
+}
+
+@Test func explicitWatermarkedXHSVideoCandidateIsBlocked() throws {
+    let note: [String: Any] = [
+        "noteId": "wanted",
+        "video": ["media": ["stream": [
+            "origin": [["masterUrl": "https://sns-video-bd.xhscdn.com/mps/logo/watermarked.mp4"]],
+            "h264": [["masterUrl": "https://sns-video-qc.xhscdn.com/clean.mp4"]],
+        ]]],
+    ]
+    let result = try xhsFixtureResult(
+        try xhsHTML(["note": ["noteDetailMap": ["wanted": ["note": note]]]]),
+        finalURL: URL(string: "https://www.xiaohongshu.com/explore/wanted")!
+    )
+    #expect(result.videos[0].variants.count == 1)
+    #expect(result.videos[0].variants.first?.url.lastPathComponent == "clean.mp4")
 }
 
 @Test func webSnapshotUsesResolvedContextAndSharedInitialStateMapper() throws {

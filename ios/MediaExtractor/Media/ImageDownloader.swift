@@ -23,7 +23,9 @@ public actor ImageDownloader {
     ) async throws -> CandidateResolution<DownloadedImage, ImageCandidate> {
         let recorder = ParseTraceRecorder(requestID: requestID ?? UUID().uuidString)
         let traceID = recorder.requestID
-        var resolution = try await resolver.resolve(candidates) { candidate, index in
+        let selectable = ImageCandidatePolicy.selectable(candidates, platform: platform)
+        guard !selectable.isEmpty else { throw MediaError.noVerifiedCleanCandidate }
+        var resolution = try await resolver.resolve(selectable) { candidate, index in
             let response = try await self.client.send(
                 HTTPRequest(
                     url: candidate.url,

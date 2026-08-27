@@ -64,9 +64,10 @@ public struct RetryPolicy: Sendable {
         if let seconds = Self.retryAfterSeconds(retryAfter), seconds >= 0 {
             return UInt64(min(seconds, maximumDelay) * 1_000_000_000)
         }
-        let exponent = pow(2, Double(max(0, attempt - 1)))
-        let jitterRange = attempt <= 1 ? 0.7...1.4 : 1.0...1.8
-        let delay = min(maximumDelay, baseDelay * exponent * Double.random(in: jitterRange))
+        guard baseDelay > 0 else { return 0 }
+        let scale = baseDelay / 0.5
+        let jitterRange = attempt <= 1 ? 0.35...0.7 : 1.2...1.8
+        let delay = min(maximumDelay, Double.random(in: jitterRange) * scale)
         return UInt64(delay * 1_000_000_000)
     }
 

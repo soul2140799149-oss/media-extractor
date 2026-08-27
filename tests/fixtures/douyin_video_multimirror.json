@@ -1,0 +1,19 @@
+{
+  "item": {
+    "video": {
+      "bit_rate": [{
+        "width": 1080,
+        "height": 1920,
+        "bit_rate": 3200000,
+        "play_addr": {"url_list": ["https://v3.douyinvod.com/direct-a?token=one", "https://v6.douyinvod.com/direct-b?token=two"]}
+      }],
+      "play_addr": {"url_list": ["https://www.douyin.com/aweme/v1/play/?video_id=fixture&watermark=0"]}
+    }
+  },
+  "expected": {
+    "mirrorCount": 2,
+    "firstProvenance": "douyinBitRatePlayAddr",
+    "directBeforePlaybackEndpoint": true,
+    "watermarkZeroRequired": false
+  }
+}

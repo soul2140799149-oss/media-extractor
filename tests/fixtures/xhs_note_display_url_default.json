@@ -1,0 +1,13 @@
+{
+  "note": {
+    "noteId": "display-case",
+    "imageList": [{
+      "urlDefault": "https://sns-webpic-qc.xhscdn.com/notes_pre_post/display-case!nd_dft_wlteh_webp_3",
+      "urlPre": "https://sns-webpic-qc.xhscdn.com/notes_pre_post/display-case!nd_prv_webp"
+    }]
+  },
+  "expected": {
+    "strictFirstProvenance": "xhsGeneratedOriginal",
+    "strictContainsDisplay": false
+  }
+}

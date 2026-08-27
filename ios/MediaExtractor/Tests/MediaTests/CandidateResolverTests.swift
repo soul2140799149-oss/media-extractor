@@ -104,6 +104,7 @@ private actor RefreshCounter {
     defer { try? FileManager.default.removeItem(at: result.value.fileURL) }
     #expect(result.candidate.id == "fresh")
     #expect(result.metadataRefreshed)
+    #expect(result.candidate.metadataRevision == 1)
     #expect(await refresh.count == 1)
     #expect(await transport.URLs == [stale.url, fresh.url])
 }
@@ -182,4 +183,47 @@ private actor RefreshCounter {
         platform: .douyin
     )
     #expect(candidates.map(\.id) == ["selected"])
+}
+
+@Test func strictDouyinPolicyDropsUnmarkedDownloadAddr() {
+    let candidate = VideoVariant(
+        id: "download", url: URL(string: "https://v3.douyinvod.com/download?token=opaque")!,
+        sourceField: "video.download_addr", watermarkRisk: .unknown,
+        provenance: .douyinDownloadAddr
+    )
+    #expect(VideoCandidatePolicy.selectable([candidate], platform: .douyin).isEmpty)
+}
+
+@Test func strictXHSImagePolicyKeepsOriginalAndGeneratedOnly() {
+    let generated = ImageCandidate(
+        id: "generated", url: URL(string: "https://sns-img-bd.xhscdn.com/notes_pre_post/a")!,
+        sourceField: "token.sns-img-bd", isOriginal: true,
+        provenance: .xhsGeneratedOriginal
+    )
+    let display = ImageCandidate(
+        id: "display", url: URL(string: "https://sns-webpic-qc.xhscdn.com/notes_pre_post/a!preview")!,
+        sourceField: "urlDefault", provenance: .xhsURLDefault
+    )
+    #expect(ImageCandidatePolicy.selectable([generated, display], platform: .xiaohongshu).map(\.id) == ["generated"])
+}
+
+@Test func XHSVideoMaster403FallsBackToBackupMirror() async throws {
+    let master = VideoVariant(
+        id: "master", url: URL(string: "https://sns-video-bd.xhscdn.com/master.mp4")!,
+        sourceField: "video.media.stream.origin.masterUrl", watermarkRisk: .clean,
+        provenance: .xhsStreamOrigin, mirrorGroupID: "origin-0", mirrorIndex: 0
+    )
+    let backup = VideoVariant(
+        id: "backup", url: URL(string: "https://sns-video-hw.xhscdn.com/backup.mp4")!,
+        sourceField: "video.media.stream.origin.backupUrls", watermarkRisk: .clean,
+        provenance: .xhsStreamOrigin, mirrorGroupID: "origin-0", mirrorIndex: 1
+    )
+    let transport = DownloadSequenceTransport(statuses: [403, 200])
+    let client = HTTPClient(transport: transport, retryPolicy: .init(maximumAttempts: 1, baseDelay: 0))
+    let result = try await VideoDownloader(client: client).download(
+        variants: [master, backup], platform: .xiaohongshu
+    )
+    defer { try? FileManager.default.removeItem(at: result.value.fileURL) }
+    #expect(result.candidate.id == "backup")
+    #expect(await transport.URLs == [master.url, backup.url])
 }

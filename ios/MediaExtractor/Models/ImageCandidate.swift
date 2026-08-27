@@ -15,6 +15,11 @@ public struct ImageCandidate: Codable, Equatable, Identifiable, Sendable {
     public var dataSize: Int?
     public var isOriginal: Bool
     public var isKnownWatermarkedSource: Bool
+    public var watermarkRisk: WatermarkRisk
+    public var provenance: CandidateProvenance
+    public var mirrorIndex: Int
+    public var metadataRevision: Int
+    public var selectionVersion: Int
 
     public init(
         id: String = UUID().uuidString,
@@ -30,7 +35,12 @@ public struct ImageCandidate: Codable, Equatable, Identifiable, Sendable {
         fileID: String? = nil,
         dataSize: Int? = nil,
         isOriginal: Bool = false,
-        isKnownWatermarkedSource: Bool = false
+        isKnownWatermarkedSource: Bool = false,
+        watermarkRisk: WatermarkRisk? = nil,
+        provenance: CandidateProvenance? = nil,
+        mirrorIndex: Int = 0,
+        metadataRevision: Int = 0,
+        selectionVersion: Int = 1
     ) {
         self.id = id
         self.url = url
@@ -46,5 +56,10 @@ public struct ImageCandidate: Codable, Equatable, Identifiable, Sendable {
         self.dataSize = dataSize
         self.isOriginal = isOriginal
         self.isKnownWatermarkedSource = isKnownWatermarkedSource
+        self.watermarkRisk = watermarkRisk ?? (isKnownWatermarkedSource ? .watermarked : (isOriginal ? .clean : .unknown))
+        self.provenance = provenance ?? CandidateProvenance.infer(sourceField: sourceField)
+        self.mirrorIndex = mirrorIndex
+        self.metadataRevision = metadataRevision
+        self.selectionVersion = selectionVersion
     }
 }

@@ -8,6 +8,8 @@ on:
       - "tests/fixtures/douyin.html"
       - "tests/fixtures/xiaohongshu.html"
       - "tests/fixtures/ios-parity.json"
+      - "tests/fixtures/douyin_*.json"
+      - "tests/fixtures/xhs_*.json"
       - "scripts/ios_parity_manifest.py"
       - ".github/workflows/ios-media-extractor.yml"
 

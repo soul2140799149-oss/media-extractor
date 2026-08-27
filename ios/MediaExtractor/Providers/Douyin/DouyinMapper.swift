@@ -4,13 +4,13 @@ struct DouyinMapper {
     private static let imageFields: [(String, Int, Bool, Bool)] = [
         ("watermark_free_download_url_list", 10, true, false),
         ("origin_image", 20, true, false),
-        ("display_image", 30, false, false),
         ("url_list", 35, false, false),
         ("urlList", 35, false, false),
         ("url", 35, false, false),
         ("download_url", 50, false, false),
         ("download_addr", 50, false, false),
         ("download_url_list", 50, false, false),
+        ("display_image", 70, false, false),
         ("owner_watermark_image", 90, false, true),
     ]
 
@@ -172,7 +172,10 @@ struct DouyinMapper {
                     resourceID: resourceID,
                     dataSize: ProviderParsing.firstInt(metadata, keys: "data_size", "dataSize", "size") ?? dataSize,
                     isOriginal: original,
-                    isKnownWatermarkedSource: watermarked
+                    isKnownWatermarkedSource: watermarked,
+                    provenance: CandidateProvenance.infer(sourceField: field),
+                    mirrorIndex: mirror,
+                    selectionVersion: 2
                 ))
             }
         }
@@ -251,11 +254,14 @@ struct DouyinMapper {
                     resourceID: resourceID,
                     progressive: url.pathExtension.lowercased() != "m3u8",
                     watermarkRisk: classification.risk,
+                    provenance: provenance(field: field, url: url),
                     classifierReason: classification.evidence,
                     status: classification.status,
                     sourceStrategy: sourceStrategy(field: field, url: url),
                     mirrorGroupID: "\(qualityGroup):\(field)",
-                    qualityGroupID: qualityGroup
+                    qualityGroupID: qualityGroup,
+                    mirrorIndex: mirror,
+                    selectionVersion: 2
                 ))
             }
         }
@@ -338,7 +344,7 @@ struct DouyinMapper {
             downloadVariants: Array(download.prefix(60)),
             posterCandidates: ProviderParsing.rankImageCandidates(posters),
             resourceID: resourceID,
-            candidateVersion: "douyin-video-formats-v6",
+            candidateVersion: "douyin-video-formats-v7",
             diagnosticVariants: diagnostics
         )
     }
@@ -368,6 +374,11 @@ struct DouyinMapper {
         }
         if lower.contains("play") || lower.contains("preview") { return "structured_root_play" }
         return "structured_unknown"
+    }
+
+    private func provenance(field: String, url: URL) -> CandidateProvenance {
+        if url.path.lowercased().contains("/aweme/v1/play") { return .douyinPlaybackEndpoint }
+        return CandidateProvenance.infer(sourceField: field)
     }
 
     private func previewComesFirst(_ left: VideoVariant, _ right: VideoVariant) -> Bool {
@@ -432,13 +443,16 @@ struct DouyinWatermarkClassification {
 enum DouyinWatermarkClassifier {
     static func classify(field: String, url: URL, local: Any?, parent: [String: Any]) -> DouyinWatermarkClassification {
         let lowerField = field.lowercased()
+        let absolute = url.absoluteString.lowercased()
         let path = url.path.lowercased()
         let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
         let queryNames = Set(query.map { $0.name.lowercased() })
         var watermarked: [String] = []
-        if lowerField.contains("download_addr") || lowerField.contains("downloadaddr") { watermarked.append("source_download_addr") }
         if lowerField.contains("suffix_logo") || lowerField.contains("with_logo") { watermarked.append("source_logo_download") }
         if lowerField.contains("watermark") && !lowerField.contains("watermark_free") { watermarked.append("source_watermark_field") }
+        for marker in ["tplv-dy-water", "dy-water", "owner_watermark", "watermark_image"] where absolute.contains(marker) {
+            watermarked.append("url_\(marker)")
+        }
         if path.contains("/mps/logo/") { watermarked.append("url_mps_logo") }
         if path.split(separator: "/").contains("playwm") { watermarked.append("url_playwm") }
         if query.contains(where: { $0.name.lowercased() == "watermark" && $0.value == "1" }) { watermarked.append("query_watermark_1") }
@@ -449,6 +463,9 @@ enum DouyinWatermarkClassifier {
         }
         if !watermarked.isEmpty {
             return .init(risk: .watermarked, status: "explicit_watermarked", evidence: watermarked)
+        }
+        if lowerField.contains("download_addr") || lowerField.contains("downloadaddr") {
+            return .init(risk: .unknown, status: "fallback_playback", evidence: ["download_addr_strictly_excluded"])
         }
 
         let host = PlatformRouter.normalizedHost(url)

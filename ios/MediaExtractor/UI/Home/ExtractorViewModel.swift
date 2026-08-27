@@ -420,7 +420,7 @@ final class ExtractorViewModel: ObservableObject {
                 let refreshSource = sourceText
                 let refreshRequestID = result.debug.requestID
                 let refresh: (@Sendable () async throws -> [VideoVariant])?
-                if result.platform == .douyin {
+                if result.platform == .douyin || result.platform == .xiaohongshu {
                     refresh = {
                         let refreshed = try await extractor.extract(
                             from: refreshSource,
@@ -452,6 +452,10 @@ final class ExtractorViewModel: ObservableObject {
                 defer { try? FileManager.default.removeItem(at: resolution.value.fileURL) }
                 try await environment.photoSaver.saveVideo(resolution.value)
                 guard generation == operationGeneration else { return }
+                if let resolvedIndex = video.variants.firstIndex(where: { $0.url == resolution.candidate.url }) {
+                    selectedVideoVariantIndex = resolvedIndex
+                    preparePlayer()
+                }
                 updateDebugVideoCandidate(
                     resolution.candidate,
                     failures: resolution.failures,
@@ -468,12 +472,11 @@ final class ExtractorViewModel: ObservableObject {
                 if mediaResolved {
                     statusMessage = "视频已下载，但 PhotoKit 保存失败"
                 } else {
-                    statusMessage = "直接候选与元数据刷新均失败，正在启用浏览器回退"
+                    statusMessage = "直接候选与一次元数据刷新均失败；未退回水印源"
                     if var current = self.result {
                         current.debug.webFallbackReason = "direct_candidates_exhausted_after_single_metadata_refresh"
                         self.result = current
                     }
-                    showsWebFallback = true
                 }
             }
             if generation == operationGeneration {

@@ -1,0 +1,10 @@
+{
+  "note": {
+    "noteId": "video-origin",
+    "video": {
+      "consumer": {"originVideoKey": "spectrum/video/original.mp4"},
+      "media": {"stream": {"h264": [{"masterUrl": "https://sns-video-qc.xhscdn.com/transcode.mp4"}]}}
+    }
+  },
+  "expected": {"firstProvenance": "xhsOriginVideoKey"}
+}

@@ -2,9 +2,8 @@
 
 ## 当前基线
 
-- Windows 快照：`b1124ae` (`main`)
-- Python：3.12.13
-- pytest：291 passed，0 failed，0 skipped
+- Windows 当前分支：`main`；正式迁移继续保留原 Flask/Python 运行链。
+- Python 基线：292 tests collected，当前全量通过。
 - 当前 Windows 版继续保留；本文件只描述需要迁移到 `ios/` 的业务行为。
 
 ## 已阅读的核心实现
@@ -26,9 +25,9 @@
 - 状态源顺序包含 `RENDER_DATA`、`SIGI_STATE`、`__INITIAL_STATE__`、`__UNIVERSAL_DATA_FOR_REHYDRATION__`、`window._ROUTER_DATA`。
 - `/share/slides/<id>` 为空壳时回退到官方 `https://www.iesdouyin.com/share/note/<id>/`。
 - gallery 支持 `images`、`image_list`、`imageList` 以及 `image_post_info` 对应数组；选择有效资产最多的数组，仅在等长且资源身份对齐时合并镜像。
-- 图片 candidate 优先级：`watermark_free_download_url_list` (10)、`origin_image` (20)、`display_image` (30)、`url_list/urlList/url` (35)、download 字段 (50)、`owner_watermark_image` (90)。按 URL 去重并保留顺序。
+- 图片 candidate 优先级：`watermark_free_download_url_list`、`origin_image`、普通 `url_list/urlList/url`、download 字段、`display_image`、`owner_watermark_image`。全部镜像保留；strict 模式永不选择 owner watermark。
 - Live Photo 视频来自每张图的 `video`、`video.stream.h264`、`video_play_addr`、`video_download_addr`，与静态图片 candidate 分开。
-- 视频收集 bitrate/root play/download/preview 字段；预览优先可播放的渐进 H.264，再按分辨率、码率和 candidate priority 排序；保留镜像、编码、watermark evidence 与下载排序。
+- 视频收集全部 bitrate/root play/download/preview 字段与镜像。`bit_rate[].play_addr` 和 root `play_addr*` 只要没有显式 watermark marker 就属于 clean-preferred，不要求 URL 出现 `watermark=0`；direct CDN 先于 `/aweme/v1/play/`，`download_addr` 即使没有 marker 也不进入 strict 成功集合。
 - `requests` 连接重置时，Windows 当前用 `curl-cffi` Safari iOS impersonation；iOS 不移植它，改为 WKWebView fallback。
 
 ### Xiaohongshu
@@ -40,10 +39,10 @@
 - 状态源为 `__INITIAL_STATE__`、`__NEXT_DATA__`、`window.__INITIAL_STATE__`；仅替换字符串外的 JS `undefined`。
 - `noteDetailMap` 存在时必须匹配目标 note ID；不允许退到另一篇笔记，也不使用 OG 图片冒充 `imageList`。
 - 每个 `imageList` 项保持一个 `ImageAsset` 和原始 index。候选读取 `fileId/file_id`、`infoList[].imageScene/url`、`urlDefault`、`urlPre`、`url/urlList`、width/height。
-- `imageScene` 优先级：ORI/ORIGINAL 5，RAW 7，DWN 10，DLD 12，DFT/H5_DTL 20，PRV 30，其他 35；随后 `urlDefault` 40、`urlPre` 50、`url` 60、`urlList` 65。
-- 官方资源 token/fileId 生成的 CDN URL 仅作后置 fallback；URL 去重保持 first-seen/priority 顺序，不合并不同 gallery index。
+- `imageScene` 的 ORI/ORIGINAL/RAW 属于可信原始候选；从 `notes_pre_post`、`note_pre_post_uhdr`、`notes_uhdr`、`spectrum` 起保留完整多级 resource path，并生成 bd/hw/qc/ci 矩阵。DFT、`urlDefault`、`urlPre`、webpic/display 只作诊断候选，strict 模式不在原始矩阵失败后静默回退。
+- 图片 selection version 为 3；旧选择缓存失效。URL 去重保持 first-seen/priority 顺序，不合并不同 gallery index。
 - Live Photo 仅把 image item 的 H.264 stream 放入 paired candidates；明确 `livePhoto: false` 时不视为 Live Photo。
-- 根 `video.media.stream` 存在时视频优先于 `imageList`；预览优先 H.264，下载优先 origin，并保留 backup URL、poster、codec、尺寸和码率。
+- 根 `video` 存在时视频优先于 `imageList`；`consumer.originVideoKey` 始终第一，随后 `media.stream.origin`，再按 h264/h265/hevc/av1/mp4 读取每个 master 与全部 backup URL。视频 selection version 为 3。
 
 ### X / Twitter
 
@@ -90,6 +89,12 @@
    - 原计划：正式运行不得依赖第三方代解析服务器。
    - 实际：Windows 默认链第二项是 FxTwitter。
    - 方案：iOS 正式链不包含 FxTwitter；使用 Syndication/公开页面 direct provider -> WKWebView fallback。FxTwitter 只保留为开发时对照。
+
+4. **视频两阶段 Range probe**
+   - PDF 原方案：先 `GET bytes=0-1` 检查可达性，再 `GET bytes=0-31` 验证 `ftyp`，最后下载。
+   - 实际发现：当前 `HTTPClient.send` 对响应体采用硬上限；部分 CDN 忽略 Range 并以 200 返回完整视频时，32-byte 上限会把有效候选误判为 `responseTooLarge`。
+   - 替代方案：继续由 `URLSessionDownloadTask` 执行真实 GET，并在落盘后读取前 64 KiB 验证 `ftyp`/HLS/WebM/TS，接受 200/206 与 `application/octet-stream`，拒绝 HTML/JSON；候选仍按镜像串行尝试。该方案多消耗失败候选的下载流量，但不会因服务器忽略 Range 而误杀有效视频。
+   - 人工确认：不需要；这是保持正确性和当前下载边界的实现替代，真机仍需验证 CDN 行为。
 
 ## NEEDS_DEVICE_TEST
 

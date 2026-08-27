@@ -1,0 +1,12 @@
+{
+  "item": {
+    "video": {
+      "download_addr": {"url_list": ["https://v3.douyinvod.com/mps/logo/watermarked"]},
+      "downloadAddr": {"url_list": ["https://v6.douyinvod.com/download/unmarked?token=opaque"]}
+    }
+  },
+  "expected": {
+    "diagnosticRisks": ["watermarked", "unknown"],
+    "strictSelectableCount": 0
+  }
+}

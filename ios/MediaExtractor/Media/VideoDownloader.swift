@@ -48,7 +48,11 @@ public actor VideoDownloader {
                   let refreshMetadata
             else { throw error }
             try Task.checkCancellation()
-            let refreshedCandidates = VideoCandidatePolicy.selectable(try await refreshMetadata(), platform: platform)
+            var refreshedCandidates = VideoCandidatePolicy.selectable(try await refreshMetadata(), platform: platform)
+            let nextRevision = (initialCandidates.map(\.metadataRevision).max() ?? 0) + 1
+            for index in refreshedCandidates.indices {
+                refreshedCandidates[index].metadataRevision = nextRevision
+            }
             let refreshed = refreshedCandidates.filter {
                 !initialURLs.contains($0.url.absoluteString)
             }
