@@ -157,7 +157,7 @@ enum XGraphQLParser {
     private static func collectCardURLs(_ card: [String: Any]) -> [URL] {
         var strings: [String] = []
         func visit(_ value: Any, depth: Int) {
-            guard depth <= 8 else { return }
+            guard depth <= 12 else { return }
             if let text = value as? String {
                 strings.append(text)
                 if let data = text.data(using: .utf8),
