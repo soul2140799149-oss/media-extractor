@@ -14,9 +14,10 @@ public final class AppEnvironment: ObservableObject {
 
     public init() {
         let client = HTTPClient()
+        let xClient = HTTPClient(transport: URLSessionTransport())
         let douyin = DouyinProvider(client: client)
         let xiaohongshu = XiaohongshuProvider(client: client)
-        let xVideo = XVideoProvider(client: client)
+        let xVideo = XVideoProvider(client: xClient)
         self.httpClient = client
         self.douyinProvider = douyin
         self.xiaohongshuProvider = xiaohongshu

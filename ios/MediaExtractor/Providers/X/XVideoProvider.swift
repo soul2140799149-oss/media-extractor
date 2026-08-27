@@ -3,9 +3,19 @@ import Foundation
 public struct XVideoProvider: MediaProvider {
     public let platform: Platform = .twitter
     private let client: HTTPClient
+    private let queryInfoResolver: XQueryInfoResolver
+    private let guestTokenStore: XGuestTokenStore
 
     public init(client: HTTPClient) {
         self.client = client
+        self.queryInfoResolver = XQueryInfoResolver(client: client)
+        self.guestTokenStore = XGuestTokenStore()
+    }
+
+    init(client: HTTPClient, queryInfoResolver: XQueryInfoResolver, guestTokenStore: XGuestTokenStore = .init()) {
+        self.client = client
+        self.queryInfoResolver = queryInfoResolver
+        self.guestTokenStore = guestTokenStore
     }
 
     public func canHandle(_ url: URL) -> Bool {
@@ -18,7 +28,6 @@ public struct XVideoProvider: MediaProvider {
         }
         let requestID = suppliedRequestID ?? UUID().uuidString
         let recorder = ParseTraceRecorder(requestID: requestID)
-        var lastFailure: Error?
         do {
             let graphQL = try await graphQLTweet(postID: postID, requestID: requestID, recorder: recorder)
             var payload = graphQL.parsed.payload
@@ -55,78 +64,86 @@ public struct XVideoProvider: MediaProvider {
             result.metadata["xTypeName"] = graphQL.parsed.typeName
             result.metadata["xFallbackChain"] = "graphql"
             result.metadata["xWebKitUsed"] = "false"
+            result.metadata.merge(graphQL.diagnostics) { _, new in new }
             result.debug.attempts = await recorder.snapshot()
             return result
         } catch is CancellationError {
             throw MediaError.cancelled
         } catch {
-            lastFailure = error
+            let reason = TraceSanitizer.safeReason(error)
+            throw MediaError.webFallbackRequired("X 直接解析暂未取得公开视频（\(reason)），正在尝试官方网页备用方式。")
         }
-        for strategy in XSyndicationRequestStrategy.allCases {
-            do {
-                let endpoint = try Self.syndicationURL(postID: postID, strategy: strategy)
-                let response = try await client.send(
-                    HTTPRequest(
-                        url: endpoint,
-                        headers: [
-                            "Accept": "application/json,text/plain,*/*",
-                            "Referer": "https://platform.twitter.com/",
-                            "User-Agent": HTTPClient.mobileSafariUserAgent,
-                        ],
-                        purpose: .page,
-                        platform: .twitter,
-                        maximumBodyBytes: 8 * 1024 * 1024,
-                        maximumRedirects: 0,
-                        acceptedContentTypes: ["application/json", "text/plain"],
-                        cacheMode: .reloadIgnoringCache,
-                        trace: NetworkTraceContext(
-                            requestID: requestID,
-                            phase: "x_syndication_\(strategy.rawValue)",
-                            recorder: recorder
-                        )
-                    ),
-                    retryPolicy: .init(maximumAttempts: 2)
-                )
-                let decoded = try XSyndicationDecoder.decode(response.body)
-                var result = try Self.map(
-                    payload: decoded.payload,
-                    postID: postID,
-                    sourceURL: sourceURL,
-                    response: response,
-                    requestID: requestID
-                )
-                result.metadata["xRequestStrategy"] = strategy.rawValue
-                result.metadata["xDecoderPath"] = decoded.decoderPath.rawValue
-                result.metadata["xDecoderError"] = decoded.decoderError ?? ""
-                result.metadata["xTopLevelKeys"] = decoded.payload.keys.sorted().joined(separator: ",")
-                result.metadata["xTypeName"] = Self.string(decoded.payload["__typename"]) ?? ""
-                result.metadata["xBodyBytes"] = String(response.body.count)
-                result.metadata["xTopLevelVideoPresent"] = String(decoded.payload["video"] != nil)
-                result.metadata["xMediaDetailsCount"] = String((decoded.payload["mediaDetails"] as? [Any])?.count ?? 0)
-                result.metadata["xWebKitUsed"] = "false"
-                result.metadata["xFallbackChain"] = "graphql->syndication"
-                result.debug.attempts = await recorder.snapshot()
-                return result
-            } catch is CancellationError {
-                throw MediaError.cancelled
-            } catch {
-                lastFailure = error
-            }
+    }
+
+    public func parseSyndicationFallback(
+        sourceURL: URL,
+        requestID suppliedRequestID: String? = nil
+    ) async throws -> MediaResult {
+        guard let postID = Self.postID(from: sourceURL) else {
+            throw MediaError.invalidURL("只支持 X/Twitter 的公开帖子链接。")
         }
-        let reason = lastFailure.map { String(describing: type(of: $0)) } ?? "xSyndicationNoMedia"
-        throw MediaError.webFallbackRequired("X 匿名 Syndication A/B 均未取得公开视频（\(reason)），请使用浏览器回退读取公开页面资源。")
+        let requestID = suppliedRequestID ?? UUID().uuidString
+        let recorder = ParseTraceRecorder(requestID: requestID)
+        let endpoint = try Self.syndicationURL(postID: postID)
+        let response = try await client.send(
+            HTTPRequest(
+                url: endpoint,
+                headers: [
+                    "Accept": "application/json,text/plain,*/*",
+                    "Referer": "https://platform.twitter.com/",
+                    "User-Agent": XAPIConfiguration.googlebotUserAgent,
+                ],
+                purpose: .page,
+                platform: .twitter,
+                maximumBodyBytes: 8 * 1024 * 1024,
+                maximumRedirects: 0,
+                acceptedContentTypes: ["application/json", "text/plain"],
+                cacheMode: .reloadIgnoringCache,
+                trace: NetworkTraceContext(requestID: requestID, phase: "x_syndication_once", recorder: recorder)
+            ),
+            retryPolicy: .init(maximumAttempts: 2)
+        )
+        let decoded = try XSyndicationDecoder.decode(response.body)
+        var result = try Self.map(
+            payload: decoded.payload,
+            postID: postID,
+            sourceURL: sourceURL,
+            response: response,
+            requestID: requestID
+        )
+        result.metadata["xRequestStrategy"] = "computed_googlebot"
+        result.metadata["xDecoderPath"] = decoded.decoderPath.rawValue
+        result.metadata["xDecoderError"] = decoded.decoderError ?? ""
+        result.metadata["xTopLevelKeys"] = decoded.payload.keys.sorted().joined(separator: ",")
+        result.metadata["xTypeName"] = Self.string(decoded.payload["__typename"]) ?? ""
+        result.metadata["xBodyBytes"] = String(response.body.count)
+        result.metadata["xTopLevelVideoPresent"] = String(decoded.payload["video"] != nil)
+        result.metadata["xMediaDetailsCount"] = String((decoded.payload["mediaDetails"] as? [Any])?.count ?? 0)
+        result.metadata["xWebKitUsed"] = "false"
+        result.metadata["xSyndicationUsed"] = "true"
+        result.metadata["xSyndicationHTTP"] = String(response.statusCode)
+        result.metadata["xSyndicationMediaCount"] = String(result.videos.count)
+        result.metadata["xFallbackChain"] = "graphql->embed->syndication"
+        result.debug.attempts = await recorder.snapshot()
+        return result
     }
 
     private func graphQLTweet(
         postID: String,
         requestID: String,
         recorder: ParseTraceRecorder
-    ) async throws -> (parsed: XGraphQLParsedTweet, response: HTTPResponse) {
-        let guestResponse = try await client.send(
+    ) async throws -> (parsed: XGraphQLParsedTweet, response: HTTPResponse, diagnostics: [String: String]) {
+        var queryInfos: [XGraphQLQueryInfo] = [try await queryInfoResolver.resolve(requestID: requestID, recorder: recorder)]
+        let csrfToken = await guestTokenStore.csrfToken()
+        let guestState: XGuestTokenState
+        if let cached = await guestTokenStore.validGuestToken() {
+            guestState = XGuestTokenState(token: cached, activationHTTPStatus: nil, csrfToken: csrfToken)
+        } else {
+            let guestResponse = try await client.send(
             HTTPRequest(
                 url: XAPIConfiguration.guestActivationURL,
                 method: .post,
-                headers: XAPIConfiguration.authorizationHeaders(),
+                headers: XAPIConfiguration.authorizationHeaders(csrfToken: csrfToken).merging(["Content-Length": "0"]) { _, new in new },
                 body: Data(),
                 purpose: .page,
                 platform: .twitter,
@@ -138,13 +155,22 @@ public struct XVideoProvider: MediaProvider {
             ),
             retryPolicy: .init(maximumAttempts: 2)
         )
-        guard let activation = try JSONSerialization.jsonObject(with: guestResponse.body) as? [String: Any],
-              let guestToken = Self.string(activation["guest_token"])
-        else { throw MediaError.parse("X guest activation 未返回 guest_token。") }
-        let response = try await client.send(
-            HTTPRequest(
-                url: try XAPIConfiguration.graphQLURL(postID: postID),
-                headers: XAPIConfiguration.authorizationHeaders(guestToken: guestToken),
+            guard let activation = try JSONSerialization.jsonObject(with: guestResponse.body) as? [String: Any],
+                  let token = Self.string(activation["guest_token"])
+            else { throw MediaError.parse("X guest activation 未返回 guest_token。") }
+            await guestTokenStore.store(token)
+            guestState = XGuestTokenState(token: token, activationHTTPStatus: guestResponse.statusCode, csrfToken: csrfToken)
+        }
+
+        var index = 0
+        var didRediscover = false
+        while index < queryInfos.count {
+            let info = queryInfos[index]
+            do {
+                let response = try await client.send(
+                    HTTPRequest(
+                url: try XAPIConfiguration.graphQLURL(postID: postID, queryInfo: info),
+                headers: XAPIConfiguration.authorizationHeaders(guestToken: guestState.token, csrfToken: guestState.csrfToken),
                 purpose: .page,
                 platform: .twitter,
                 maximumBodyBytes: 12 * 1024 * 1024,
@@ -152,10 +178,47 @@ public struct XVideoProvider: MediaProvider {
                 acceptedContentTypes: ["application/json", "text/plain"],
                 cacheMode: .reloadIgnoringCache,
                 trace: NetworkTraceContext(requestID: requestID, phase: "x_graphql_tweet", recorder: recorder)
-            ),
-            retryPolicy: .init(maximumAttempts: 2)
-        )
-        return (try XGraphQLParser.parse(response.body), response)
+                    ),
+                    retryPolicy: .init(maximumAttempts: 2)
+                )
+                let parsed = try XGraphQLParser.parse(response.body)
+                let diagnostics: [String: String] = [
+                    "xTraceTweetID": postID,
+                    "xDiscoveryHomeHTTP": info.homeHTTPStatus.map(String.init) ?? "fallback",
+                    "xDiscoveryMainChunkURL": Self.safeDiagnosticURL(info.mainChunkURL),
+                    "xDiscoveryAPIChunkURL": Self.safeDiagnosticURL(info.apiChunkURL),
+                    "xQueryIDSource": info.source.rawValue,
+                    "xQueryIDPrefix": String(info.queryId.prefix(6)),
+                    "xFeatureCount": String(info.featureSwitches.count),
+                    "xFieldToggleCount": String(info.fieldToggles.count),
+                    "xGuestHTTP": guestState.activationHTTPStatus.map(String.init) ?? "cached",
+                    "xGuestTokenPresent": "true",
+                    "xCT0Present": "true",
+                    "xGTCookiePresent": "true",
+                    "xGraphQLHTTP": String(response.statusCode),
+                    "xGraphQLBytes": String(response.body.count),
+                    "xGraphQLTypeName": parsed.typeName,
+                    "xGraphQLErrorNames": "",
+                    "xGraphQLMediaCount": String(Self.graphQLMediaCount(parsed.payload)),
+                ]
+                return (parsed, response, diagnostics)
+            } catch is CancellationError {
+                throw MediaError.cancelled
+            } catch {
+                guard Self.isInvalidQueryFailure(error) else { throw error }
+                if !didRediscover {
+                    didRediscover = true
+                    await queryInfoResolver.invalidate()
+                    let refreshed = try await queryInfoResolver.resolve(requestID: requestID, recorder: recorder, forceRefresh: true)
+                    Self.appendUnique(refreshed, to: &queryInfos)
+                    for fallback in XQueryInfoResolver.fallbackQueryInfos {
+                        Self.appendUnique(fallback, to: &queryInfos)
+                    }
+                }
+                index += 1
+            }
+        }
+        throw MediaError.parse("X GraphQL 的动态与兼容查询均未返回可用帖子数据。")
     }
 
     private func vmapVideoURLs(
@@ -190,25 +253,16 @@ public struct XVideoProvider: MediaProvider {
         return Self.uniqueURLs(results)
     }
 
-    static func syndicationURL(postID: String, strategy: XSyndicationRequestStrategy) throws -> URL {
+    static func syndicationURL(postID: String) throws -> URL {
         guard var components = URLComponents(string: "https://cdn.syndication.twimg.com/tweet-result") else {
             throw MediaError.invalidURL("无法创建 X Syndication URL。")
         }
-        switch strategy {
-        case .minimal:
-            components.queryItems = [
-                URLQueryItem(name: "id", value: postID),
-                URLQueryItem(name: "token", value: "a"),
-                URLQueryItem(name: "lang", value: "en"),
-            ]
-        case .reactTweet:
-            components.queryItems = [
-                URLQueryItem(name: "id", value: postID),
-                URLQueryItem(name: "lang", value: "en"),
-                URLQueryItem(name: "features", value: Self.features),
-                URLQueryItem(name: "token", value: try XSyndicationToken.make(for: postID)),
-            ]
-        }
+        components.queryItems = [
+            URLQueryItem(name: "id", value: postID),
+            URLQueryItem(name: "lang", value: "en"),
+            URLQueryItem(name: "features", value: Self.features),
+            URLQueryItem(name: "token", value: try XSyndicationToken.make(for: postID)),
+        ]
         guard let endpoint = components.url else { throw MediaError.invalidURL("无法创建 X Syndication URL。") }
         return endpoint
     }
@@ -342,6 +396,26 @@ public struct XVideoProvider: MediaProvider {
                 candidateCount: variants.count
             )
         )
+    }
+
+    public func parseEmbedObservation(_ observation: XEmbedObservation) throws -> MediaResult {
+        var result = try parseWebSnapshot(
+            html: observation.html,
+            sourceURL: observation.sourceURL,
+            resolvedURL: observation.resolvedURL,
+            resourceURLs: observation.resourceURLs
+        )
+        result.metadata["xProvider"] = "official_embed_webkit"
+        result.metadata["xFallbackChain"] = "graphql->embed"
+        result.metadata["xEmbedNavigationFinished"] = String(observation.navigationFinished)
+        result.metadata["xEmbedVideoFound"] = String(observation.videoElementCount > 0)
+        result.metadata["xEmbedJSONPayloadCount"] = String(observation.jsonPayloadCount)
+        result.metadata["xEmbedResourceMP4Count"] = String(observation.resourceMP4Count)
+        result.metadata["xEmbedResourceHLSCount"] = String(observation.resourceHLSCount)
+        result.metadata["xEmbedDOMURLCount"] = String(observation.domURLCount)
+        result.metadata["xEmbedBlobFound"] = String(observation.blobVideoFound)
+        Self.addXCandidateCookies(observation.cookies, to: &result)
+        return result
     }
 
     private static func videoAssets(from payload: [String: Any], postID: String) -> [VideoAsset] {
@@ -479,7 +553,7 @@ public struct XVideoProvider: MediaProvider {
         let posterCandidate = poster.flatMap(URL.init(string:)).map {
             ImageCandidate(url: $0, priority: 0, headers: HTTPClient.defaultHeaders(purpose: .image), sourceField: "x.video.poster")
         }
-        let mp4 = variants.filter { $0.provenance == .xMP4 }
+        let mp4 = variants.filter { $0.progressive || $0.url.pathExtension.lowercased() == "mp4" }
         return VideoAsset(
             id: id,
             thumbnail: posterCandidate,
@@ -524,6 +598,49 @@ public struct XVideoProvider: MediaProvider {
         return nil
     }
 
+    private static func graphQLMediaCount(_ payload: [String: Any]) -> Int {
+        if let media = (payload["extended_entities"] as? [String: Any])?["media"] as? [Any] {
+            return media.count
+        }
+        if let media = payload["mediaDetails"] as? [Any] { return media.count }
+        return 0
+    }
+
+    private static func appendUnique(_ info: XGraphQLQueryInfo, to values: inout [XGraphQLQueryInfo]) {
+        guard !values.contains(where: { $0.queryId == info.queryId }) else { return }
+        values.append(info)
+    }
+
+    private static func isInvalidQueryFailure(_ error: Error) -> Bool {
+        if case let NetworkError.httpStatus(status, _) = error {
+            return status == 400 || status == 404
+        }
+        if case let MediaError.parse(message) = error {
+            let lower = message.lowercased()
+            return lower.contains("graphql") || lower.contains("tweetresult")
+                || lower.contains("persisted") || lower.contains("query")
+        }
+        return false
+    }
+
+    private static func safeDiagnosticURL(_ url: URL?) -> String {
+        guard let url else { return "" }
+        return TraceSanitizer.safeURL(url)
+    }
+
+    private static func addXCandidateCookies(_ cookies: [HTTPCookie], to result: inout MediaResult) {
+        guard !cookies.isEmpty else { return }
+        let header = HTTPCookie.requestHeaderFields(with: cookies)
+        for videoIndex in result.videos.indices {
+            for index in result.videos[videoIndex].variants.indices {
+                result.videos[videoIndex].variants[index].headers.merge(header) { _, new in new }
+            }
+            for index in result.videos[videoIndex].downloadVariants.indices {
+                result.videos[videoIndex].downloadVariants[index].headers.merge(header) { _, new in new }
+            }
+        }
+    }
+
     private static let features = [
         "tfw_timeline_list:", "tfw_follower_count_sunset:true", "tfw_tweet_edit_backend:on",
         "tfw_refsrc_session:on", "tfw_fosnr_soft_interventions_enabled:on",
@@ -535,7 +652,26 @@ public struct XVideoProvider: MediaProvider {
     ].joined(separator: ";")
 }
 
-enum XSyndicationRequestStrategy: String, CaseIterable, Sendable {
-    case minimal = "A"
-    case reactTweet = "B"
+struct XGuestTokenState: Sendable {
+    var token: String
+    var activationHTTPStatus: Int?
+    var csrfToken: String
+}
+
+actor XGuestTokenStore {
+    private var token: String?
+    private var storedAt: Date?
+    private let generatedCSRFToken = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
+
+    func csrfToken() -> String { generatedCSRFToken }
+
+    func validGuestToken() -> String? {
+        guard let token, let storedAt, Date().timeIntervalSince(storedAt) < 60 * 60 else { return nil }
+        return token
+    }
+
+    func store(_ token: String) {
+        self.token = token
+        storedAt = Date()
+    }
 }

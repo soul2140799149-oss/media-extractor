@@ -43,6 +43,7 @@ final class ExtractorViewModel: ObservableObject {
     private var successfulPreviewIndices: Set<Int> = []
     private var failedPreviewIndices: Set<Int> = []
     private var automaticWebSession: WebViewSession?
+    private var automaticXEmbedResolver: XOfficialEmbedResolver?
     private var usesPreviewFixture = false
     private(set) var fallbackURL: URL?
 
@@ -199,16 +200,15 @@ final class ExtractorViewModel: ObservableObject {
             } else if detectedPlatform == .twitter,
                       let fallbackURL,
                       requiresAutomaticWebFallback(error) {
-                phaseText = "自动浏览器回退"
-                statusMessage = "直接解析未取得视频，正在自动尝试网页备用方式"
+                phaseText = "官方网页备用解析"
+                statusMessage = "直接解析未取得视频，正在尝试 X 官方嵌入页"
                 do {
-                    let session = WebViewSession()
-                    automaticWebSession = session
-                    let snapshot = try await session.loadAndSnapshot(fallbackURL)
+                    let resolver = XOfficialEmbedResolver()
+                    automaticXEmbedResolver = resolver
+                    let observation = try await resolver.resolve(tweetURL: fallbackURL)
                     try Task.checkCancellation()
                     guard generation == operationGeneration else { return }
-                    var parsed = try environment.parseWebSnapshot(snapshot, platform: .twitter)
-                    parsed.metadata["xFallbackChain"] = "graphql->syndication->webkit"
+                    var parsed = try environment.xVideoProvider.parseEmbedObservation(observation)
                     parsed.metadata["xAutomaticWebKit"] = "true"
                     await imageResolutionCache.removeAll()
                     result = parsed
@@ -220,11 +220,31 @@ final class ExtractorViewModel: ObservableObject {
                     statusMessage = "自动 WebKit fallback 解析完成"
                     preparePlayer()
                 } catch {
-                    guard generation == operationGeneration else { return }
-                    errorMessage = "暂时无法解析这条 X 视频，已尝试备用方式。"
-                    phaseText = "解析失败"
-                    statusMessage = "自动备用方式已失败；可手动打开网页作最终恢复"
+                    do {
+                        phaseText = "最后备用解析"
+                        statusMessage = "官方嵌入页未取得视频，正在尝试最后一种公开备用方式"
+                        let parsed = try await environment.xVideoProvider.parseSyndicationFallback(
+                            sourceURL: fallbackURL,
+                            requestID: generation.uuidString
+                        )
+                        try Task.checkCancellation()
+                        guard generation == operationGeneration else { return }
+                        result = parsed
+                        selectedImageIndex = 0
+                        selectedVideoVariantIndex = 0
+                        selectedVideoAssetIndex = 0
+                        errorMessage = nil
+                        phaseText = "解析完成"
+                        statusMessage = "备用解析完成"
+                        preparePlayer()
+                    } catch {
+                        guard generation == operationGeneration else { return }
+                        errorMessage = "暂时无法解析这条 X 视频，已尝试全部公开方式。"
+                        phaseText = "解析失败"
+                        statusMessage = "自动备用方式已失败；可手动打开网页作最终恢复"
+                    }
                 }
+                automaticXEmbedResolver = nil
                 automaticWebSession = nil
             } else {
                 errorMessage = "解析失败：" + userFacingMessage(for: error)
@@ -614,6 +634,8 @@ final class ExtractorViewModel: ObservableObject {
         player = nil
         automaticWebSession?.webView.stopLoading()
         automaticWebSession = nil
+        automaticXEmbedResolver?.webView.stopLoading()
+        automaticXEmbedResolver = nil
         downloadProgress = nil
         toastMessage = nil
         fallbackURL = nil

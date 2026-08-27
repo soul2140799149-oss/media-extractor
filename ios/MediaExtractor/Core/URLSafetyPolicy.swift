@@ -16,7 +16,7 @@ public struct URLSafetyPolicy: Sendable {
         .xiaohongshu: ["xhscdn.com", "rednotecdn.com", "xiaohongshu.com"],
         .twitter: ["video.twimg.com", "pbs.twimg.com"],
     ]
-    public static let twitterAPIHosts: Set<String> = ["api.x.com", "cdn.syndication.twimg.com", "x.com"]
+    public static let twitterAPIHosts: Set<String> = ["api.x.com", "cdn.syndication.twimg.com", "x.com", "abs.twimg.com"]
 
     private let router: PlatformRouter
 
@@ -48,6 +48,8 @@ public struct URLSafetyPolicy: Sendable {
             let isTwitterAPIPath = platform == .twitter && (
                 (host == "cdn.syndication.twimg.com" && components.path == "/tweet-result")
                 || (host == "api.x.com" && components.path == "/1.1/guest/activate.json")
+                || (host == "x.com" && components.path == "/")
+                || (host == "abs.twimg.com" && components.path.lowercased().hasSuffix(".js"))
                 || (host == "x.com" && components.path.hasPrefix("/i/api/graphql/")
                     && components.path.hasSuffix("/TweetResultByRestId"))
             )

@@ -1,14 +1,15 @@
 import Foundation
 
 enum XAPIConfiguration {
+    static let homeURL = URL(string: "https://x.com/")!
     static let guestActivationURL = URL(string: "https://api.x.com/1.1/guest/activate.json")!
-    static let graphQLOperation = "2ICDjqPd81tulZcYrtpTuQ/TweetResultByRestId"
     static let graphQLBaseURL = URL(string: "https://x.com/i/api/graphql/")!
+    static let googlebotUserAgent = "Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)"
 
     // Public credential embedded by the X web client. It is not a user secret and must never be traced.
     static let webAuthorizationCredential = "AAAAAAAAAAAAAAAAAAAAANRILgAAAAAAnNwIzUejRCOuH5E6I8xnZz4puTs%3D1Zv7ttfk8LF81IUq16cHjhLTvJu4FA33AGWWjCpTnA"
 
-    static let features: [String: Bool] = [
+    static let legacyFeatures: [String: Bool] = [
         "creator_subscriptions_tweet_preview_api_enabled": true,
         "tweetypie_unmention_optimization_enabled": true,
         "responsive_web_edit_tweet_api_enabled": true,
@@ -30,27 +31,42 @@ enum XAPIConfiguration {
         "responsive_web_enhance_cards_enabled": false,
     ]
 
-    static func authorizationHeaders(guestToken: String? = nil) -> [String: String] {
+    static func authorizationHeaders(guestToken: String? = nil, csrfToken: String? = nil) -> [String: String] {
         var headers = [
             "Authorization": "Bearer \(webAuthorizationCredential)",
-            "Accept": "application/json",
+            "Accept": "application/json,text/plain,*/*",
             "Content-Type": "application/json",
             "User-Agent": HTTPClient.mobileSafariUserAgent,
+            "Referer": "https://x.com/",
+            "x-twitter-active-user": "yes",
+            "x-twitter-client-language": "en",
         ]
         if let guestToken { headers["x-guest-token"] = guestToken }
+        if let csrfToken {
+            headers["x-csrf-token"] = csrfToken
+            headers["Cookie"] = "ct0=\(csrfToken)" + (guestToken.map { "; gt=\($0)" } ?? "")
+        }
+        headers["Sec-Fetch-Dest"] = "empty"
+        headers["Sec-Fetch-Mode"] = "cors"
+        headers["Sec-Fetch-Site"] = "same-origin"
         return headers
     }
 
-    static func graphQLURL(postID: String) throws -> URL {
+    static func graphQLURL(postID: String, queryInfo: XGraphQLQueryInfo) throws -> URL {
         let variables: [String: Any] = [
             "tweetId": postID,
             "withCommunity": false,
             "includePromotedContent": false,
             "withVoice": false,
         ]
-        let toggles: [String: Any] = ["withArticleRichContentState": false]
+        let features = queryInfo.featureSwitches.reduce(into: [String: Bool]()) {
+            $0[$1] = queryInfo.featureValues[$1] ?? true
+        }
+        let toggles = XQueryInfoResolver.fieldToggleValues(for: queryInfo.fieldToggles)
         guard var components = URLComponents(
-            url: graphQLBaseURL.appendingPathComponent(graphQLOperation),
+            url: graphQLBaseURL
+                .appendingPathComponent(queryInfo.queryId)
+                .appendingPathComponent("TweetResultByRestId"),
             resolvingAgainstBaseURL: false
         ) else { throw MediaError.invalidURL("无法创建 X GraphQL URL。") }
         components.queryItems = [
