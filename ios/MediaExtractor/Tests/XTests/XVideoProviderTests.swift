@@ -150,3 +150,22 @@ func parsesEverySupportedXStatusPath(value: String) {
     #expect(query.first { $0.name == "token" }?.value == "4recoxg3yfh")
     #expect(query.first { $0.name == "features" }?.value?.contains("tfw_tweet_edit_backend:on") == true)
 }
+
+@Test func webKitFallbackKeepsOfficialXVideoCDNAndIgnoresImagesAndForeignHosts() throws {
+    let html = #"""
+    <video src="https://video.twimg.com/640x360/fallback.mp4?tag=12"></video>
+    <img src="https://pbs.twimg.com/photo.jpg">
+    <video src="https://third-party.example/bad.mp4"></video>
+    """#
+    let source = URL(string: "https://x.com/user/status/123")!
+    let result = try XVideoProvider(client: HTTPClient()).parseWebSnapshot(
+        html: html,
+        sourceURL: source,
+        resolvedURL: source
+    )
+    #expect(result.videos.count == 1)
+    #expect(result.videos[0].variants.count == 1)
+    #expect(result.videos[0].variants[0].provenance == .xWebKitVideo)
+    #expect(result.images.isEmpty)
+    #expect(result.metadata["xProvider"] == "webkit_dom")
+}

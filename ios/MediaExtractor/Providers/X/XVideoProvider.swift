@@ -121,6 +121,54 @@ public struct XVideoProvider: MediaProvider {
         )
     }
 
+    public func parseWebSnapshot(
+        html: String,
+        sourceURL: URL,
+        resolvedURL: URL
+    ) throws -> MediaResult {
+        let urls = URLExtractor().extractURLs(from: html).filter { url in
+            PlatformRouter.hostMatches(PlatformRouter.normalizedHost(url), roots: ["video.twimg.com"])
+                && ["mp4", "m3u8"].contains(url.pathExtension.lowercased())
+        }
+        var seen: Set<String> = []
+        let unique = urls.filter { seen.insert($0.absoluteString).inserted }
+        let raw = unique.map { url -> [String: Any] in
+            let hls = url.pathExtension.lowercased() == "m3u8"
+            return [
+                "url": url.absoluteString,
+                "content_type": hls ? "application/x-mpegURL" : "video/mp4",
+            ]
+        }
+        let variants = Self.variants(from: raw, mediaIndex: 0).map { original -> VideoVariant in
+            var candidate = original
+            candidate.provenance = .xWebKitVideo
+            candidate.parserSource = "wkwebview_dom"
+            candidate.sourceStrategy = "x_webkit_dom"
+            candidate.sourceField = "video_element.src"
+            return candidate
+        }
+        guard let video = Self.makeAsset(
+            id: Self.postID(from: resolvedURL) ?? Self.postID(from: sourceURL) ?? "x-webkit-video",
+            variants: variants,
+            poster: nil,
+            duration: nil
+        ) else { throw MediaError.missingMedia }
+        return MediaResult(
+            platform: .twitter,
+            sourceURL: sourceURL,
+            resolvedURL: resolvedURL,
+            contentType: .video,
+            title: "X 视频",
+            videos: [video],
+            metadata: ["xProvider": "webkit_dom", "xImagesIgnored": "true"],
+            debug: MediaDebugInfo(
+                provider: "XVideoProvider",
+                parserPath: "wkwebview.video_element",
+                candidateCount: variants.count
+            )
+        )
+    }
+
     private static func videoAssets(from payload: [String: Any], postID: String) -> [VideoAsset] {
         var results: [VideoAsset] = []
         let media = payload["mediaDetails"] as? [Any] ?? payload["media_details"] as? [Any] ?? []

@@ -49,7 +49,11 @@ public final class AppEnvironment: ObservableObject {
                 initialStateJSON: snapshot.initialStateJSON
             )
         case .twitter:
-            throw MediaError.unsupportedURL
+            result = try xVideoProvider.parseWebSnapshot(
+                html: snapshot.html,
+                sourceURL: snapshot.sourceURL,
+                resolvedURL: snapshot.resolvedURL
+            )
         }
         result.addCandidateCookies(snapshot.cookies, bridge: WebCookieBridge())
         result.debug.parserPath += "+wkwebview"
