@@ -36,7 +36,7 @@ private actor XFixtureTransport: HTTPTransport {
         ("123456789012345678", "arumtis9w99"),
         ("1738228743961026705", "47ot1f634pn"),
         ("18446744073709551615", "18ps5lqos4lc"),
-        ("9999999999999999999999999999999999999999", "3y3tcpnza16"),
+        ("1964084223871971826", "4recoxg3yfh"),
     ]
     for fixture in fixtures {
         #expect(try XSyndicationToken.make(for: fixture.0) == fixture.1)

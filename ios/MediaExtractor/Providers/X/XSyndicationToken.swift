@@ -5,8 +5,9 @@ enum XSyndicationToken {
 
     static func make(for postID: String) throws -> String {
         guard !postID.isEmpty,
-              postID.count <= 40,
+              postID.count <= 20,
               postID.allSatisfy(\.isNumber),
+              UInt64(postID) != nil,
               let number = Double(postID),
               number.isFinite
         else { throw MediaError.invalidURL("X/Twitter 帖子 ID 无效。") }
