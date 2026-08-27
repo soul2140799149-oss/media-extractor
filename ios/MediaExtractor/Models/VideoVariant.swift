@@ -48,8 +48,6 @@ public enum CandidateProvenance: String, Codable, Equatable, Sendable {
     case xhsLegacyVideo
     case xhsOGVideo
     case xhsMetaVideo
-    case douyinLiveMotion
-    case xhsLiveMotion
     case xHLS
     case xMP4
     case xWebKitVideo

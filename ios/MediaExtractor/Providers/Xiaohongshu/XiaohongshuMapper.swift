@@ -1,7 +1,7 @@
 import Foundation
 
 struct XiaohongshuMapper {
-    static let candidateSelectionVersion = 6
+    static let candidateSelectionVersion = 7
     private static let resourceRoots: Set<String> = [
         "notes_pre_post", "note_pre_post_uhdr", "notes_uhdr", "spectrum",
     ]
@@ -31,17 +31,6 @@ struct XiaohongshuMapper {
             }
             throw MediaError.missingMedia
         }
-        let livePhotos = images.compactMap { asset -> LivePhotoAsset? in
-            guard !asset.livePhotoVideoCandidates.isEmpty else { return nil }
-            return LivePhotoAsset(
-                id: "xhs-live-\(asset.index)",
-                imageIndex: asset.index,
-                platform: .xiaohongshu,
-                resourceID: asset.resourceID,
-                imageCandidates: asset.candidates,
-                videoCandidates: asset.livePhotoVideoCandidates
-            )
-        }
         let videoVariants = video?.variants ?? []
         let imageCandidates = images.flatMap(\.candidates)
         let firstImageCandidate = imageCandidates.first
@@ -55,7 +44,6 @@ struct XiaohongshuMapper {
             text: page.title,
             images: images,
             videos: video.map { [$0] } ?? [],
-            livePhotos: livePhotos,
             metadata: [
                 "contentID": page.targetNoteID ?? "",
                 "xhsSourceKind": page.context.sourceKind.rawValue,
@@ -270,37 +258,6 @@ struct XiaohongshuMapper {
         var combined = candidates + generated
         for candidateIndex in combined.indices { combined[candidateIndex].resourceID = resourceID }
         combined = ProviderParsing.rankImageCandidates(combined, limit: 32)
-        var live: [VideoVariant] = []
-        let typeHint = ProviderParsing.firstText(image, keys: "type", "imageType", "mediaType")?.lowercased() ?? ""
-        let isLive = ProviderParsing.bool(image, keys: "livePhoto", "isLivePhoto", "dynamic", "isDynamic") == true
-            || ProviderParsing.firstInt(image, keys: "livePhotoType", "live_photo_type", "clipType", "clip_type") == 1
-            || typeHint.contains("live") || typeHint.contains("dynamic")
-        if isLive, let stream = image["stream"] as? [String: Any], let h264 = stream["h264"] as? [Any] {
-            for (entryIndex, rawEntry) in h264.enumerated() {
-                guard let entry = rawEntry as? [String: Any] else { continue }
-                let values: [(String, Any?)] = [
-                    ("masterUrl", entry["masterUrl"] ?? entry["master_url"] ?? entry["url"]),
-                    ("backupUrls", entry["backupUrls"] ?? entry["backup_urls"]),
-                ]
-                for (field, value) in values {
-                    live += ProviderParsing.mediaURLs(in: value).enumerated().map { mirror, url in
-                        let mirrorIndex = field == "masterUrl" ? 0 : mirror + 1
-                        return VideoVariant(
-                            id: "xhs-live-\(index)-\(entryIndex)-\(field)-\(mirror)", url: url,
-                            codec: "h264", priority: 30,
-                            headers: HTTPClient.defaultHeaders(referer: referer, purpose: .video),
-                            sourceField: "stream.h264.\(field)", resourceID: resourceID,
-                            watermarkRisk: xhsWatermarkRisk(url),
-                            sourceTrust: hasExplicitWatermarkMarker(url) ? .watermarkedKnown : .originalProbable,
-                            provenance: .xhsLiveMotion,
-                            platform: .xiaohongshu,
-                            mirrorGroupID: "xhs-live-\(index)-\(entryIndex)", mirrorIndex: mirrorIndex,
-                            selectionVersion: Self.candidateSelectionVersion
-                        )
-                    }
-                }
-            }
-        }
         return ImageAsset(
             id: "xhs-image-\(index)",
             index: index,
@@ -308,7 +265,6 @@ struct XiaohongshuMapper {
             height: height,
             resourceID: resourceID,
             candidates: combined,
-            livePhotoVideoCandidates: ProviderParsing.rankVideoVariants(live),
             sourceArray: "note.imageList",
             resourcePath: resourcePath,
             resourceIdentityClass: selectedIdentity?.identityClass ?? .unknown,
@@ -569,6 +525,9 @@ struct XiaohongshuMapper {
            let last = parts.last, safeToken(last), url?.query == nil {
             return XHSResourceIdentity(resourcePath: last, identityClass: .otherOriginalToken, sourceField: sourceField, host: host)
         }
+        if host.contains("webpic") {
+            return XHSResourceIdentity(resourcePath: rawPath, identityClass: .webpicDisplay, sourceField: sourceField, host: host)
+        }
         return XHSResourceIdentity(resourcePath: rawPath, identityClass: .unknown, sourceField: sourceField, host: host)
     }
 
@@ -583,6 +542,7 @@ struct XiaohongshuMapper {
         case .unknown: return 6
         case .legacyDisplayPath: return 7
         case .uuidDisplayDerivative: return 8
+        case .webpicDisplay: return 9
         }
     }
 

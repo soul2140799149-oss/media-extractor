@@ -12,6 +12,10 @@ struct HomeView: View {
         _model = StateObject(wrappedValue: ExtractorViewModel(environment: environment))
     }
 
+    init(previewModel: ExtractorViewModel) {
+        _model = StateObject(wrappedValue: previewModel)
+    }
+
     var body: some View {
         NavigationStack {
             ScrollView {
@@ -31,6 +35,7 @@ struct HomeView: View {
                 .padding(.horizontal, 21)
                 .padding(.top, 18)
                 .padding(.bottom, 42)
+                .safeAreaPadding(.bottom, 12)
             }
             .background(AppTheme.pageBackground.ignoresSafeArea())
             .scrollDismissesKeyboard(.interactively)
@@ -157,14 +162,14 @@ struct HomeView: View {
                     inputIsFocused = false
                     model.clearSource()
                 }
-                .buttonStyle(AppActionButtonStyle(kind: .secondary))
+                .buttonStyle(AppButtonStyle(variant: .secondary))
                 .disabled(model.sourceText.isEmpty && model.result == nil && !model.isLoading)
 
                 Button(model.isLoading ? "正在提取…" : "开始提取") {
                     inputIsFocused = false
                     model.startExtraction()
                 }
-                .buttonStyle(AppActionButtonStyle(kind: .primary))
+                .buttonStyle(AppButtonStyle(variant: .primary))
                 .disabled(
                     model.isLoading
                     || model.sourceText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -182,7 +187,7 @@ struct HomeView: View {
                     Spacer(minLength: 4)
                     Button("取消") { model.cancelActiveOperation() }
                         .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(.red)
+                        .foregroundStyle(Color(uiColor: .systemRed))
                 }
                 .padding(.top, 2)
             }
@@ -201,7 +206,7 @@ struct HomeView: View {
                     Text(status)
                         .font(.caption)
                         .foregroundStyle(AppTheme.secondaryText)
-                        .lineLimit(1)
+                        .lineLimit(2)
                 }
             }
 
@@ -222,14 +227,15 @@ struct HomeView: View {
         VStack(alignment: .leading, spacing: 13) {
             HStack(alignment: .top, spacing: 10) {
                 Image(systemName: "exclamationmark.circle.fill")
-                    .foregroundStyle(.red)
+                    .foregroundStyle(Color(uiColor: .systemRed))
                 Text(error)
                     .font(.subheadline)
                     .foregroundStyle(AppTheme.primaryText)
             }
             if model.result == nil, model.fallbackURL != nil, model.detectedPlatform != nil {
-                Button("使用浏览器回退") { model.showsWebFallback = true }
-                    .buttonStyle(AppActionButtonStyle(kind: .secondary))
+                Button("打开网页继续尝试") { model.showsWebFallback = true }
+                    .buttonStyle(AppButtonStyle(variant: .secondary))
+                    .accessibilityLabel("打开网页")
             }
         }
         .appCard()

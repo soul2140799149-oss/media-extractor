@@ -17,13 +17,14 @@ public enum XHSResourceIdentityClass: String, Codable, Equatable, Sendable {
     case otherOriginalToken
     case uuidDisplayDerivative
     case legacyDisplayPath
+    case webpicDisplay
     case unknown
 
     public var isHighConfidenceOriginal: Bool {
         switch self {
         case .notesPrePost, .spectrum, .uhdr, .direct1040, .direct1000, .otherOriginalToken:
             return true
-        case .uuidDisplayDerivative, .legacyDisplayPath, .unknown:
+        case .uuidDisplayDerivative, .legacyDisplayPath, .webpicDisplay, .unknown:
             return false
         }
     }
@@ -36,7 +37,6 @@ public struct ImageAsset: Codable, Equatable, Identifiable, Sendable {
     public var height: Int?
     public var resourceID: String?
     public var candidates: [ImageCandidate]
-    public var livePhotoVideoCandidates: [VideoVariant]
     public var sourceArray: String?
     public var resourcePath: String?
     public var resourceIdentityClass: XHSResourceIdentityClass
@@ -50,7 +50,6 @@ public struct ImageAsset: Codable, Equatable, Identifiable, Sendable {
         height: Int? = nil,
         resourceID: String? = nil,
         candidates: [ImageCandidate] = [],
-        livePhotoVideoCandidates: [VideoVariant] = [],
         sourceArray: String? = nil,
         resourcePath: String? = nil,
         resourceIdentityClass: XHSResourceIdentityClass = .unknown,
@@ -63,7 +62,6 @@ public struct ImageAsset: Codable, Equatable, Identifiable, Sendable {
         self.height = height
         self.resourceID = resourceID
         self.candidates = candidates
-        self.livePhotoVideoCandidates = livePhotoVideoCandidates
         self.sourceArray = sourceArray
         self.resourcePath = resourcePath
         self.resourceIdentityClass = resourceIdentityClass

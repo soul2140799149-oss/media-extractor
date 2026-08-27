@@ -42,7 +42,7 @@ private actor DouyinPageTransport: HTTPTransport {
     ])
 }
 
-@Test func keepsCandidatePriorityAndLivePhotoVideoSeparate() throws {
+@Test func keepsImageCandidatePriorityAndIgnoresImageMotionMetadata() throws {
     let state: [String: Any] = ["aweme_detail": [
         "aweme_id": "123",
         "desc": "live",
@@ -60,8 +60,6 @@ private actor DouyinPageTransport: HTTPTransport {
     #expect(result.images[0].candidates.map(\.sourceField) == [
         "watermark_free_download_url_list", "origin_image", "display_image", "owner_watermark_image",
     ])
-    #expect(result.images[0].livePhotoVideoCandidates.count == 1)
-    #expect(result.livePhotos.count == 1)
     #expect(result.videos.isEmpty)
 }
 

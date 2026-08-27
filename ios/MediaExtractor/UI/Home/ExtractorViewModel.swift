@@ -42,6 +42,8 @@ final class ExtractorViewModel: ObservableObject {
     private var pendingClipboardItem: ClipboardExtractionItem?
     private var successfulPreviewIndices: Set<Int> = []
     private var failedPreviewIndices: Set<Int> = []
+    private var automaticWebSession: WebViewSession?
+    private var usesPreviewFixture = false
     private(set) var fallbackURL: URL?
 
     init(environment: AppEnvironment) {
@@ -82,10 +84,6 @@ final class ExtractorViewModel: ObservableObject {
             return "低清预览已准备：成功 \(previewSuccessCount) 张，失败 \(previewFailureCount) 张"
         }
         return "低清预览将在显示时载入"
-    }
-
-    var isSelectedImageLivePhoto: Bool {
-        result?.livePhotos.contains { $0.imageIndex == selectedImageIndex } == true
     }
 
     func paste() {
@@ -198,10 +196,40 @@ final class ExtractorViewModel: ObservableObject {
             if Task.isCancelled {
                 phaseText = "已取消"
                 statusMessage = "任务已取消"
+            } else if detectedPlatform == .twitter,
+                      let fallbackURL,
+                      requiresAutomaticWebFallback(error) {
+                phaseText = "自动浏览器回退"
+                statusMessage = "直接解析未取得视频，正在自动尝试网页备用方式"
+                do {
+                    let session = WebViewSession()
+                    automaticWebSession = session
+                    let snapshot = try await session.loadAndSnapshot(fallbackURL)
+                    try Task.checkCancellation()
+                    guard generation == operationGeneration else { return }
+                    var parsed = try environment.parseWebSnapshot(snapshot, platform: .twitter)
+                    parsed.metadata["xFallbackChain"] = "graphql->syndication->webkit"
+                    parsed.metadata["xAutomaticWebKit"] = "true"
+                    await imageResolutionCache.removeAll()
+                    result = parsed
+                    selectedImageIndex = 0
+                    selectedVideoVariantIndex = 0
+                    selectedVideoAssetIndex = 0
+                    errorMessage = nil
+                    phaseText = "解析完成"
+                    statusMessage = "自动 WebKit fallback 解析完成"
+                    preparePlayer()
+                } catch {
+                    guard generation == operationGeneration else { return }
+                    errorMessage = "暂时无法解析这条 X 视频，已尝试备用方式。"
+                    phaseText = "解析失败"
+                    statusMessage = "自动备用方式已失败；可手动打开网页作最终恢复"
+                }
+                automaticWebSession = nil
             } else {
                 errorMessage = "解析失败：" + userFacingMessage(for: error)
                 phaseText = "解析失败"
-                statusMessage = "直接解析失败，可按需使用浏览器回退"
+                statusMessage = "直接解析失败，可使用浏览器回退"
             }
         }
         guard generation == operationGeneration else { return }
@@ -242,6 +270,7 @@ final class ExtractorViewModel: ObservableObject {
     }
 
     func loadSelectedPreview() async {
+        if usesPreviewFixture { return }
         guard let result, result.images.indices.contains(selectedImageIndex) else { return }
         let generation = operationGeneration
         let index = selectedImageIndex
@@ -333,20 +362,6 @@ final class ExtractorViewModel: ObservableObject {
             statusMessage = "正在保存第 \(selectedImageIndex + 1) 张图片"
             setImageResolutionState(.resolving, at: selectedImageIndex)
             do {
-                if let livePhoto = result.livePhotos.first(where: { $0.imageIndex == self.selectedImageIndex }) {
-                    try await saveLivePhotoAsset(
-                        livePhoto,
-                        result: result,
-                        imageIndex: selectedImageIndex
-                    )
-                    guard generation == operationGeneration else { return }
-                    phaseText = "保存完成"
-                    statusMessage = "实况照片已由 PhotoKit 确认保存"
-                    showToast("实况照片 \(selectedImageIndex + 1) 已保存")
-                    isLoading = false
-                    activeOperation = nil
-                    return
-                }
                 let downloaded: DownloadedImage
                 let asset = result.images[selectedImageIndex]
                 if let selectedDownloadedImage,
@@ -402,11 +417,6 @@ final class ExtractorViewModel: ObservableObject {
                 statusMessage = "正在保存第 \(index + 1) / \(result.images.count) 张"
                 setImageResolutionState(.resolving, at: index)
                 do {
-                    if let livePhoto = result.livePhotos.first(where: { $0.imageIndex == index }) {
-                        try await saveLivePhotoAsset(livePhoto, result: result, imageIndex: index)
-                        successes += 1
-                        continue
-                    }
                     let downloaded: DownloadedImage
                     if let cached = await imageResolutionCache.value(for: asset),
                        !ImageCandidatePolicy.saveable([cached.candidate], platform: result.platform).isEmpty {
@@ -580,44 +590,6 @@ final class ExtractorViewModel: ObservableObject {
         }
     }
 
-    private func saveLivePhotoAsset(
-        _ livePhoto: LivePhotoAsset,
-        result: MediaResult,
-        imageIndex: Int
-    ) async throws {
-        guard !livePhoto.imageCandidates.isEmpty, !livePhoto.videoCandidates.isEmpty else {
-            throw MediaError.livePhotoPairMissing
-        }
-        statusMessage = "正在下载实况静态图"
-        let imageResolution = try await environment.imageDownloader.download(
-            candidates: livePhoto.imageCandidates,
-            platform: result.platform,
-            purpose: .save,
-            requestID: result.debug.requestID
-        )
-        statusMessage = "正在下载实况动态资源"
-        let videoResolution = try await environment.videoDownloader.download(
-            variants: livePhoto.videoCandidates,
-            platform: result.platform,
-            requestID: result.debug.requestID
-        )
-        defer { try? FileManager.default.removeItem(at: videoResolution.value.fileURL) }
-        statusMessage = "正在生成 Apple 实况照片"
-        let resources = try await environment.livePhotoAssembler.assemble(
-            staticImage: imageResolution.value,
-            motionVideo: videoResolution.value
-        )
-        statusMessage = "正在保存实况照片"
-        do {
-            _ = try await environment.photoSaver.saveLivePhoto(resources)
-            await environment.livePhotoAssembler.cleanup(resources)
-        } catch {
-            await environment.livePhotoAssembler.cleanup(resources)
-            throw error
-        }
-        await imageResolutionCache.insert(imageResolution.value, for: result.images[imageIndex])
-    }
-
     private func resetToInitialState() {
         activeOperation?.cancel()
         elapsedTask?.cancel()
@@ -640,6 +612,8 @@ final class ExtractorViewModel: ObservableObject {
         selectedVideoVariantIndex = 0
         selectedVideoAssetIndex = 0
         player = nil
+        automaticWebSession?.webView.stopLoading()
+        automaticWebSession = nil
         downloadProgress = nil
         toastMessage = nil
         fallbackURL = nil
@@ -703,6 +677,12 @@ final class ExtractorViewModel: ObservableObject {
     private func userFacingMessage(for error: Error) -> String {
         let message = error.localizedDescription.trimmingCharacters(in: .whitespacesAndNewlines)
         return message.isEmpty ? "操作未完成，请稍后重试。" : message
+    }
+
+    private func requiresAutomaticWebFallback(_ error: Error) -> Bool {
+        guard let mediaError = error as? MediaError else { return false }
+        if case .webFallbackRequired = mediaError { return true }
+        return false
     }
 
     private func updateDebugCandidate(
@@ -786,6 +766,28 @@ final class ExtractorViewModel: ObservableObject {
         detectPlatform()
         startExtraction()
     }
+
+#if DEBUG
+    static func preview(
+        result: MediaResult? = nil,
+        errorMessage: String? = nil,
+        phaseText: String = "解析完成",
+        statusMessage: String? = nil
+    ) -> ExtractorViewModel {
+        let model = ExtractorViewModel(environment: AppEnvironment())
+        model.usesPreviewFixture = true
+        model.result = result
+        model.detectedPlatform = result?.platform ?? .twitter
+        model.fallbackURL = URL(string: "https://x.com/example/status/1234567890")
+        model.sourceText = model.fallbackURL?.absoluteString ?? ""
+        model.errorMessage = errorMessage
+        model.phaseText = phaseText
+        model.statusMessage = statusMessage
+        model.previewImage = UIImage(systemName: "photo.on.rectangle.angled")
+        model.previewSuccessCount = result?.images.isEmpty == false ? 1 : 0
+        return model
+    }
+#endif
 }
 
 private struct SystemPasteboardProvider: PasteboardProviding {

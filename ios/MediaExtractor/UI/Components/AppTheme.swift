@@ -2,12 +2,14 @@ import SwiftUI
 
 enum AppTheme {
     static let brandGreen = Color(red: 0.17, green: 0.61, blue: 0.34)
-    static let secondaryGreen = Color(red: 0.91, green: 0.97, blue: 0.93)
-    static let pageBackground = Color(uiColor: .systemGroupedBackground)
+    static let secondaryGreen = brandGreen.opacity(0.15)
+    static let pageBackground = Color(uiColor: .systemBackground)
     static let cardBackground = Color(uiColor: .systemBackground)
-    static let insetBackground = Color(uiColor: .secondarySystemGroupedBackground)
+    static let insetBackground = Color(uiColor: .secondarySystemBackground)
     static let primaryText = Color(uiColor: .label)
     static let secondaryText = Color(uiColor: .secondaryLabel)
+    static let tertiaryText = Color(uiColor: .tertiaryLabel)
+    static let separator = Color(uiColor: .separator)
     static let cardRadius: CGFloat = 26
     static let insetRadius: CGFloat = 18
 }
@@ -28,40 +30,50 @@ extension View {
     }
 }
 
-enum AppActionButtonKind {
+enum AppButtonVariant: Equatable {
     case primary
     case secondary
-    case neutral
+    case accentSecondary
+    case destructive
 }
 
-struct AppActionButtonStyle: ButtonStyle {
-    let kind: AppActionButtonKind
+struct AppButtonStyle: ButtonStyle {
+    let variant: AppButtonVariant
     @Environment(\.isEnabled) private var isEnabled
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .font(.headline.weight(.semibold))
-            .foregroundStyle(foregroundColor)
+            .foregroundStyle(isEnabled ? foregroundColor : AppTheme.tertiaryText)
             .frame(maxWidth: .infinity)
             .frame(minHeight: 52)
             .padding(.horizontal, 12)
-            .background(backgroundColor)
+            .background(isEnabled ? backgroundColor : Color(uiColor: .tertiarySystemFill))
             .clipShape(RoundedRectangle(cornerRadius: 19, style: .continuous))
-            .opacity(isEnabled ? (configuration.isPressed ? 0.78 : 1) : 0.45)
+            .overlay {
+                if isEnabled, variant == .secondary {
+                    RoundedRectangle(cornerRadius: 19, style: .continuous)
+                        .stroke(AppTheme.separator.opacity(0.45), lineWidth: 0.5)
+                }
+            }
+            .opacity(configuration.isPressed && isEnabled ? 0.76 : 1)
     }
 
     private var foregroundColor: Color {
-        switch kind {
+        switch variant {
         case .primary: .white
-        case .secondary, .neutral: AppTheme.primaryText
+        case .secondary: AppTheme.primaryText
+        case .accentSecondary: AppTheme.brandGreen
+        case .destructive: Color(uiColor: .systemRed)
         }
     }
 
     private var backgroundColor: Color {
-        switch kind {
+        switch variant {
         case .primary: AppTheme.brandGreen
-        case .secondary: AppTheme.secondaryGreen
-        case .neutral: AppTheme.insetBackground
+        case .secondary: AppTheme.insetBackground
+        case .accentSecondary: AppTheme.secondaryGreen
+        case .destructive: Color(uiColor: .systemRed).opacity(0.13)
         }
     }
 }

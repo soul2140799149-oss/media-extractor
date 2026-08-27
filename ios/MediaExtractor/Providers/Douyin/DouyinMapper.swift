@@ -72,17 +72,6 @@ struct DouyinMapper {
             throw MediaError.noCleanVideo
         }
         guard !images.isEmpty || !videos.isEmpty else { throw MediaError.missingMedia }
-        let livePhotos = images.compactMap { asset -> LivePhotoAsset? in
-            guard !asset.livePhotoVideoCandidates.isEmpty else { return nil }
-            return LivePhotoAsset(
-                id: "douyin-live-\(asset.index)",
-                imageIndex: asset.index,
-                platform: .douyin,
-                resourceID: asset.resourceID,
-                imageCandidates: asset.candidates,
-                videoCandidates: asset.livePhotoVideoCandidates
-            )
-        }
         let videoDiagnostics = videos.first?.diagnosticVariants ?? []
         let selectedVideo = videos.first?.variants.first
         return MediaResult(
@@ -95,7 +84,6 @@ struct DouyinMapper {
             text: page.title,
             images: videos.isEmpty ? images : [],
             videos: videos,
-            livePhotos: videos.isEmpty ? livePhotos : [],
             metadata: [
                 "contentID": page.workID ?? "",
                 "douyinBitRateCount": String(videoDiagnostics.filter { $0.provenance == .douyinBitRatePlayAddr }.count),
@@ -154,16 +142,12 @@ struct DouyinMapper {
             guard zip(chosen, other).allSatisfy({ pair in assetsAlign(pair.0, pair.1) }) else { continue }
             for index in chosen.indices {
                 chosen[index].candidates = ProviderParsing.rankImageCandidates(chosen[index].candidates + other[index].candidates)
-                chosen[index].livePhotoVideoCandidates = ProviderParsing.rankVideoVariants(
-                    chosen[index].livePhotoVideoCandidates + other[index].livePhotoVideoCandidates
-                )
             }
         }
         return chosen.enumerated().map { index, asset in
             var result = asset
             result.index = index
             result.candidates = ProviderParsing.rankImageCandidates(result.candidates)
-            result.livePhotoVideoCandidates = ProviderParsing.rankVideoVariants(result.livePhotoVideoCandidates)
             return result
         }.filter { !$0.candidates.isEmpty }
     }
@@ -213,62 +197,8 @@ struct DouyinMapper {
             height: height,
             resourceID: resourceID,
             candidates: ranked,
-            livePhotoVideoCandidates: liveVideoCandidates(from: image, resourceID: resourceID, referer: referer),
             sourceArray: path
         )
-    }
-
-    private func liveVideoCandidates(from image: [String: Any], resourceID: String?, referer: URL) -> [VideoVariant] {
-        let isLive = ProviderParsing.firstInt(image, keys: "live_photo_type", "livePhotoType") == 1
-            || ProviderParsing.firstInt(image, keys: "clip_type", "clipType") == 5
-            || image["video"] != nil
-            || image["videoUrl"] != nil
-            || image["video_url"] != nil
-        guard isLive else { return [] }
-        var variants: [VideoVariant] = []
-        func classified(_ url: URL, field: String) -> VideoVariant {
-            let classification = DouyinWatermarkClassifier.classify(field: field, url: url, local: image[field], parent: image)
-            return VideoVariant(
-                id: "dy-live-\(field)-\(variants.count)", url: url, priority: 40,
-                headers: HTTPClient.defaultHeaders(referer: referer, purpose: .video), sourceField: field,
-                resourceID: resourceID, watermarkRisk: classification.risk,
-                sourceTrust: classification.risk == .watermarkedKnown ? .watermarkedKnown : .originalProbable,
-                provenance: .douyinLiveMotion,
-                platform: .douyin,
-                classifierReason: classification.evidence, status: classification.status,
-                sourceStrategy: sourceStrategy(field: field, url: url)
-            )
-        }
-        if let video = image["video"] as? [String: Any], let asset = videoAsset(from: ["video": video], referer: referer) {
-            variants.append(contentsOf: asset.variants)
-            if let stream = video["stream"] as? [String: Any] {
-                variants += ProviderParsing.mediaURLs(in: stream["h264"]).map { url in
-                    classified(url, field: "video.stream.h264")
-                }
-            }
-        }
-        for field in ["video_play_addr", "video_download_addr"] where image[field] != nil {
-            variants += ProviderParsing.mediaURLs(in: image[field]).map { url in
-                classified(url, field: field)
-            }
-        }
-        for field in ["videoUrl", "video_url"] where image[field] != nil {
-            variants += ProviderParsing.mediaURLs(in: image[field]).map { url in
-                classified(url, field: field)
-            }
-        }
-        variants = variants.map { candidate in
-            var result = candidate
-            result.provenance = .douyinLiveMotion
-            result.platform = .douyin
-            if result.watermarkRisk == .watermarkedKnown {
-                result.sourceTrust = .watermarkedKnown
-            } else if result.sourceTrust == .displayUnknown {
-                result.sourceTrust = .originalProbable
-            }
-            return result
-        }
-        return VideoCandidatePolicy.previewable(ProviderParsing.rankVideoVariants(variants), platform: .douyin)
     }
 
     func videoAsset(from item: [String: Any], referer: URL) -> VideoAsset? {

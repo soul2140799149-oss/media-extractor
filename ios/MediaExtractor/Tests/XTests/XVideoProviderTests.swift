@@ -131,17 +131,24 @@ func parsesEverySupportedXStatusPath(value: String) {
     #expect(result.metadata["xVideoSourceGroup"] == "quoted")
 }
 
-@Test func providerUsesMinimalAnonymousRequestAWithBrowserHeaders() async throws {
-    let payload: [String: Any] = [
-        "text": "fixture",
-        "mediaDetails": [[
-            "type": "video",
-            "video_info": ["variants": [[
-                "content_type": "video/mp4", "url": "https://video.twimg.com/640x360/a.mp4",
+@Test func providerUsesGuestGraphQLBeforeSyndication() async throws {
+    let tweet: [String: Any] = [
+        "__typename": "Tweet",
+        "legacy": [
+            "text": "fixture",
+            "extended_entities": ["media": [[
+                "type": "video",
+                "video_info": ["variants": [[
+                    "content_type": "video/mp4", "bit_rate": 832_000,
+                    "url": "https://video.twimg.com/640x360/a.mp4",
+                ]]],
             ]]],
-        ]],
+        ],
     ]
-    let transport = try XFixtureTransport(payload)
+    let transport = try XFixtureTransport(objects: [
+        ["guest_token": "fixture-guest"],
+        ["data": ["tweetResult": ["result": tweet]]],
+    ])
     let provider = XVideoProvider(client: HTTPClient(
         transport: transport,
         retryPolicy: .init(maximumAttempts: 1, baseDelay: 0)
@@ -150,18 +157,21 @@ func parsesEverySupportedXStatusPath(value: String) {
     let result = try await provider.parse(sourceText: source.absoluteString, sourceURL: source)
     #expect(result.videos.count == 1)
     let requests = await transport.requests
-    let request = try #require(requests.first)
-    #expect(request.url?.host == "cdn.syndication.twimg.com")
-    let query = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems ?? []
-    #expect(query.first { $0.name == "id" }?.value == "1964084223871971826")
-    #expect(query.first { $0.name == "token" }?.value == "a")
-    #expect(query.first { $0.name == "lang" }?.value == "en")
-    #expect(query.first { $0.name == "features" } == nil)
-    #expect(request.value(forHTTPHeaderField: "User-Agent")?.contains("iPhone") == true)
-    #expect(request.value(forHTTPHeaderField: "Accept") == "application/json,text/plain,*/*")
-    #expect(request.value(forHTTPHeaderField: "Referer") == "https://platform.twitter.com/")
-    #expect(result.metadata["xRequestStrategy"] == "A")
-    #expect(result.metadata["xDecoderPath"] == "codable")
+    #expect(requests.count == 2)
+    #expect(requests[0].url?.host == "api.x.com")
+    #expect(requests[0].httpMethod == "POST")
+    #expect(requests[1].url?.host == "x.com")
+    #expect(requests[1].url?.path.hasSuffix("/TweetResultByRestId") == true)
+    let query = URLComponents(url: requests[1].url!, resolvingAgainstBaseURL: false)?.queryItems ?? []
+    #expect(query.first { $0.name == "variables" }?.value?.contains("1964084223871971826") == true)
+    #expect(query.first { $0.name == "features" } != nil)
+    #expect(query.first { $0.name == "fieldToggles" }?.value?.contains("withArticleRichContentState") == true)
+    #expect(requests[1].value(forHTTPHeaderField: "User-Agent")?.contains("iPhone") == true)
+    #expect(requests[1].value(forHTTPHeaderField: "x-guest-token") == "fixture-guest")
+    #expect(requests[1].value(forHTTPHeaderField: "Authorization")?.hasPrefix("Bearer ") == true)
+    #expect(result.metadata["xRequestStrategy"] == "guest_graphql")
+    #expect(result.metadata["xProvider"] == "guest_graphql")
+    #expect(result.videos[0].downloadVariants.first?.bitrate == 832_000)
 }
 
 @Test func requestBUsesComputedTokenAfterRequestAHasNoMedia() async throws {
@@ -174,16 +184,99 @@ func parsesEverySupportedXStatusPath(value: String) {
             ]]],
         ]],
     ]
-    let transport = try XFixtureTransport(objects: [empty, video])
+    let transport = try XFixtureTransport(objects: [empty, empty, video])
     let provider = XVideoProvider(client: HTTPClient(transport: transport, retryPolicy: .init(maximumAttempts: 1, baseDelay: 0)))
     let source = URL(string: "https://x.com/user/status/1964084223871971826")!
     let result = try await provider.parse(sourceText: source.absoluteString, sourceURL: source)
     let requests = await transport.requests
-    #expect(requests.count == 2)
-    let query = URLComponents(url: requests[1].url!, resolvingAgainstBaseURL: false)?.queryItems ?? []
+    #expect(requests.count == 3)
+    let query = URLComponents(url: requests[2].url!, resolvingAgainstBaseURL: false)?.queryItems ?? []
     #expect(query.first { $0.name == "token" }?.value == "4recoxg3yfh")
     #expect(query.first { $0.name == "features" }?.value?.contains("tfw_tweet_edit_backend:on") == true)
     #expect(result.metadata["xRequestStrategy"] == "B")
+    #expect(result.metadata["xFallbackChain"] == "graphql->syndication")
+}
+
+@Test func graphQLVisibilityWrapperRetweetAndQuotedFallbackAreNormalized() throws {
+    let root: [String: Any] = ["data": ["tweetResult": ["result": [
+        "__typename": "TweetWithVisibilityResults",
+        "tweet": [
+            "__typename": "Tweet",
+            "legacy": [
+                "text": "wrapper",
+                "retweeted_status_result": ["result": [
+                    "__typename": "Tweet",
+                    "legacy": ["extended_entities": ["media": [[
+                        "type": "video",
+                        "video_info": ["variants": [[
+                            "content_type": "video/mp4",
+                            "url": "https://video.twimg.com/1280x720/retweet.mp4",
+                        ]]],
+                    ]]]],
+                ]],
+            ],
+            "quoted_status_result": ["result": [
+                "__typename": "Tweet",
+                "legacy": ["extended_entities": ["media": [[
+                    "type": "video",
+                    "video_info": ["variants": [[
+                        "content_type": "video/mp4",
+                        "url": "https://video.twimg.com/640x360/quoted.mp4",
+                    ]]],
+                ]]]],
+            ]],
+        ],
+    ]]]]
+    let data = try JSONSerialization.data(withJSONObject: root)
+    let parsed = try XGraphQLParser.parse(data)
+    let source = URL(string: "https://x.com/user/status/1")!
+    let result = try XVideoProvider.map(
+        payload: parsed.payload, postID: "1", sourceURL: source,
+        response: HTTPResponse(finalURL: source, statusCode: 200, headers: [:], body: data),
+        requestID: "fixture", provider: "guest_graphql"
+    )
+    #expect(result.metadata["xVideoSourceGroup"] == "retweet")
+    #expect(result.videos[0].downloadVariants[0].url.lastPathComponent == "retweet.mp4")
+}
+
+@Test func graphQLUnifiedCardCollectsOfficialDirectVideoOnly() throws {
+    let unified = try String(data: JSONSerialization.data(withJSONObject: [
+        "media_entities": [
+            "one": ["media_url": "https://video.twimg.com/1280x720/card.mp4"],
+            "bad": ["media_url": "https://third-party.example/bad.mp4"],
+        ],
+    ]), encoding: .utf8)!
+    let root: [String: Any] = ["data": ["tweetResult": ["result": [
+        "__typename": "Tweet", "legacy": ["text": "card"],
+        "card": ["legacy": ["binding_values": [[
+            "key": "unified_card", "value": ["string_value": unified],
+        ]]]],
+    ]]]]
+    let parsed = try XGraphQLParser.parse(JSONSerialization.data(withJSONObject: root))
+    #expect(parsed.directCardURLs.map(\.lastPathComponent) == ["card.mp4"])
+}
+
+@Test func graphQLUnavailableProducesExplicitParseFailure() throws {
+    let root: [String: Any] = ["data": ["tweetResult": ["result": [
+        "__typename": "TweetUnavailable", "reason": "Protected",
+    ]]]]
+    #expect(throws: MediaError.self) {
+        _ = try XGraphQLParser.parse(JSONSerialization.data(withJSONObject: root))
+    }
+}
+
+@Test func vmapParserSupportsVideoVariantAndMediaFile() {
+    let xml = #"""
+    <VMAP xmlns="http://www.iab.net/videosuite/vmap">
+      <videoVariant url="https%3A%2F%2Fvideo.twimg.com%2F1280x720%2Fone.mp4%3Ftag%3D12" />
+      <MediaFile>https://video.twimg.com/path/master.m3u8?token=fixture&amp;v=1</MediaFile>
+      <MediaFile>https://third-party.example/bad.mp4</MediaFile>
+    </VMAP>
+    """#
+    let urls = XVideoProvider.videoURLs(fromVMAP: Data(xml.utf8))
+    #expect(urls.count == 2)
+    #expect(urls[0].lastPathComponent == "one.mp4")
+    #expect(urls[1].pathExtension == "m3u8")
 }
 
 @Test func tolerantCodableKeepsMissingBitrateAndUnknownContentType() throws {

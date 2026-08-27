@@ -19,6 +19,7 @@ public final class WebViewSession: NSObject, ObservableObject, WKNavigationDeleg
 
     public let webView: WKWebView
     private var sourceURL: URL?
+    private var navigationError: Error?
 
     public override init() {
         let configuration = WKWebViewConfiguration()
@@ -32,11 +33,27 @@ public final class WebViewSession: NSObject, ObservableObject, WKNavigationDeleg
     public func load(_ url: URL) {
         sourceURL = url
         currentURL = url
+        navigationError = nil
         statusText = "正在加载平台页面"
         isLoading = true
         var request = URLRequest(url: url, timeoutInterval: 30)
         request.setValue(HTTPClient.mobileSafariUserAgent, forHTTPHeaderField: "User-Agent")
         webView.load(request)
+    }
+
+    public func loadAndSnapshot(_ url: URL) async throws -> WebPageSnapshot {
+        load(url)
+        for _ in 0..<300 {
+            try Task.checkCancellation()
+            if let navigationError { throw navigationError }
+            if !isLoading, webView.url != nil {
+                try await Task.sleep(nanoseconds: 1_500_000_000)
+                return try await snapshot()
+            }
+            try await Task.sleep(nanoseconds: 100_000_000)
+        }
+        webView.stopLoading()
+        throw MediaError.timeout
     }
 
     public func snapshot() async throws -> WebPageSnapshot {
@@ -88,6 +105,7 @@ public final class WebViewSession: NSObject, ObservableObject, WKNavigationDeleg
         withError error: Error
     ) {
         isLoading = false
+        navigationError = error
         statusText = "页面加载失败：\(error.localizedDescription)"
     }
 
@@ -97,6 +115,7 @@ public final class WebViewSession: NSObject, ObservableObject, WKNavigationDeleg
         withError error: Error
     ) {
         isLoading = false
+        navigationError = error
         statusText = "页面连接失败：\(error.localizedDescription)"
     }
 }

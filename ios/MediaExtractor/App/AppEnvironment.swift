@@ -8,7 +8,6 @@ public final class AppEnvironment: ObservableObject {
     public let imageDownloader: ImageDownloader
     public let videoDownloader: VideoDownloader
     public let photoSaver: PhotoLibrarySaver
-    public let livePhotoAssembler: AppleLivePhotoAssembler
     public let douyinProvider: DouyinProvider
     public let xiaohongshuProvider: XiaohongshuProvider
     public let xVideoProvider: XVideoProvider
@@ -26,7 +25,6 @@ public final class AppEnvironment: ObservableObject {
         self.imageDownloader = ImageDownloader(client: client)
         self.videoDownloader = VideoDownloader(client: client)
         self.photoSaver = PhotoLibrarySaver()
-        self.livePhotoAssembler = AppleLivePhotoAssembler()
     }
 
     public func parseWebSnapshot(
@@ -72,13 +70,6 @@ private extension MediaResult {
                 )
                 images[imageIndex].candidates[candidateIndex].headers.merge(headers) { _, new in new }
             }
-            for candidateIndex in images[imageIndex].livePhotoVideoCandidates.indices {
-                let headers = bridge.requestHeaders(
-                    cookies: cookies,
-                    for: images[imageIndex].livePhotoVideoCandidates[candidateIndex].url
-                )
-                images[imageIndex].livePhotoVideoCandidates[candidateIndex].headers.merge(headers) { _, new in new }
-            }
         }
         for videoIndex in videos.indices {
             for candidateIndex in videos[videoIndex].variants.indices {
@@ -93,17 +84,6 @@ private extension MediaResult {
                 let headers = bridge.requestHeaders(cookies: cookies, for: videos[videoIndex].posterCandidates[candidateIndex].url)
                 videos[videoIndex].posterCandidates[candidateIndex].headers.merge(headers) { _, new in new }
             }
-        }
-        livePhotos = images.compactMap { image in
-            guard !image.livePhotoVideoCandidates.isEmpty else { return nil }
-            return LivePhotoAsset(
-                id: "\(platform.rawValue)-live-\(image.index)",
-                imageIndex: image.index,
-                platform: platform,
-                resourceID: image.resourceID,
-                imageCandidates: image.candidates,
-                videoCandidates: image.livePhotoVideoCandidates
-            )
         }
     }
 }

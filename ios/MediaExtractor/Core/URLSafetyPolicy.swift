@@ -16,7 +16,7 @@ public struct URLSafetyPolicy: Sendable {
         .xiaohongshu: ["xhscdn.com", "rednotecdn.com", "xiaohongshu.com"],
         .twitter: ["video.twimg.com", "pbs.twimg.com"],
     ]
-    public static let twitterAPIHosts: Set<String> = ["cdn.syndication.twimg.com"]
+    public static let twitterAPIHosts: Set<String> = ["api.x.com", "cdn.syndication.twimg.com", "x.com"]
 
     private let router: PlatformRouter
 
@@ -45,12 +45,16 @@ public struct URLSafetyPolicy: Sendable {
 
         let host = PlatformRouter.normalizedHost(input)
         if purpose == .page {
-            if platform == .twitter,
-               Self.twitterAPIHosts.contains(host),
-               components.path == "/tweet-result" {
+            let isTwitterAPIPath = platform == .twitter && (
+                (host == "cdn.syndication.twimg.com" && components.path == "/tweet-result")
+                || (host == "api.x.com" && components.path == "/1.1/guest/activate.json")
+                || (host == "x.com" && components.path.hasPrefix("/i/api/graphql/")
+                    && components.path.hasSuffix("/TweetResultByRestId"))
+            )
+            if isTwitterAPIPath {
                 components.scheme = scheme
                 components.fragment = nil
-                guard let clean = components.url else { throw MediaError.invalidURL("X Syndication URL 无效。") }
+                guard let clean = components.url else { throw MediaError.invalidURL("X API URL 无效。") }
                 return clean
             }
             let identified = try router.identify(input)

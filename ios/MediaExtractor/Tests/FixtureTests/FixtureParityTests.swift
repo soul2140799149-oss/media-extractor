@@ -11,18 +11,11 @@ private struct ParityCandidate: Codable, Equatable {
 private struct ParityImage: Codable, Equatable {
     var index: Int
     var candidates: [ParityCandidate]
-    var liveVideoCandidates: [String]
 }
 
 private struct ParityVideo: Codable, Equatable {
     var variants: [String]
     var downloadVariants: [String]
-}
-
-private struct ParityLivePhoto: Codable, Equatable {
-    var imageIndex: Int
-    var imageCandidates: [String]
-    var videoCandidates: [String]
 }
 
 private struct ParityRecord: Codable, Equatable {
@@ -34,7 +27,6 @@ private struct ParityRecord: Codable, Equatable {
     var contentType: String
     var images: [ParityImage]
     var videos: [ParityVideo]
-    var livePhotos: [ParityLivePhoto]
 }
 
 private struct ParityManifest: Codable {
@@ -91,21 +83,13 @@ private func normalize(_ result: MediaResult) -> ParityRecord {
                 index: image.index,
                 candidates: image.candidates.map {
                     ParityCandidate(url: $0.url.absoluteString, sourceField: $0.sourceField, priority: $0.priority)
-                },
-                liveVideoCandidates: image.livePhotoVideoCandidates.map { $0.url.absoluteString }
+                }
             )
         },
         videos: result.videos.map { video in
             ParityVideo(
                 variants: video.variants.map { $0.url.absoluteString },
                 downloadVariants: video.downloadVariants.map { $0.url.absoluteString }
-            )
-        },
-        livePhotos: result.livePhotos.map { live in
-            ParityLivePhoto(
-                imageIndex: live.imageIndex,
-                imageCandidates: live.imageCandidates.map { $0.url.absoluteString },
-                videoCandidates: live.videoCandidates.map { $0.url.absoluteString }
             )
         }
     )
@@ -177,11 +161,6 @@ private func normalize(_ result: MediaResult) -> ParityRecord {
     let playWMAsset = try #require(DouyinMapper().videoAsset(from: playWMItem, referer: referer))
     #expect(playWMAsset.variants.first?.provenance == .douyinDerivedPlay)
 
-    let liveFixture = try loadJSONFixture("douyin_live_photo.json")
-    let liveItem = try #require(liveFixture["item"] as? [String: Any])
-    let liveImages = DouyinMapper().imageAssets(from: liveItem, referer: referer)
-    #expect(liveImages.count == 1)
-    #expect(liveImages[0].livePhotoVideoCandidates.count == 2)
 }
 
 @Test func sharedXHSCandidateFixturesMatchStrictNativeRules() throws {
@@ -224,12 +203,6 @@ private func normalize(_ result: MediaResult) -> ParityRecord {
     let imageBase64 = try #require(octetImageFixture["base64"] as? String)
     let imageData = try #require(Data(base64Encoded: imageBase64))
     try MediaValidator().validateImage(data: imageData, contentType: octetImageFixture["contentType"] as? String)
-
-    let liveFixture = try loadJSONFixture("xhs_live_photo.json")
-    let liveNote = try #require(liveFixture["note"] as? [String: Any])
-    let liveImages = mapper.imageAssets(from: liveNote, suspectedDiscovery: false, referer: referer)
-    #expect(liveImages.count == 1)
-    #expect(liveImages[0].livePhotoVideoCandidates.first?.provenance == .xhsLiveMotion)
 
     let partialFixture = try loadJSONFixture("xhs_multi_image_partial_failure.json")
     let partialNote = try #require(partialFixture["note"] as? [String: Any])

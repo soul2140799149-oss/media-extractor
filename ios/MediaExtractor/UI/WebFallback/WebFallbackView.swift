@@ -28,7 +28,8 @@ struct WebFallbackView: View {
                         }
                     }
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(AppButtonStyle(variant: .primary))
+                .accessibilityLabel("使用当前网页解析")
                 .disabled(session.isLoading)
                 .padding(.bottom)
             }

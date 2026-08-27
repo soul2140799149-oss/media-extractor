@@ -143,7 +143,7 @@ func extractsSupportedNoteIDPaths(value: String) {
             "urlDefault": "http://sns-webpic-qc.xhscdn.com/notes_pre_post/default!webp",
             "urlPre": "https://sns-webpic-qc.xhscdn.com/notes_pre_post/pre!webp",
             "url": "https://sns-webpic-qc.xhscdn.com/notes_pre_post/plain!webp",
-            "livePhoto": true,
+            "dynamic": true,
             "stream": ["h264": [["masterUrl": "https://sns-video-bd.xhscdn.com/live.mp4"]]],
         ]],
     ]
@@ -157,11 +157,10 @@ func extractsSupportedNoteIDPaths(value: String) {
         "identity.notesPrePost.sns-img-hw", "identity.notesPrePost.sns-img-qc",
         "identity.notesPrePost.sns-img-al",
     ])
-    #expect(result.images[0].candidateVersion == "6")
+    #expect(result.images[0].candidateVersion == "7")
     #expect(result.images[0].resourcePath == "notes_pre_post/dft")
     #expect(result.images[0].resourceIdentityClass == .notesPrePost)
-    #expect(result.images[0].livePhotoVideoCandidates.count == 1)
-    #expect(result.livePhotos.count == 1)
+    #expect(result.videos.isEmpty)
 }
 
 @Test func resourcePathExtractionIsStrictAndRemovesKnownTemplate() {
@@ -249,6 +248,17 @@ func extractsSupportedNoteIDPaths(value: String) {
     #expect(asset.resourceIdentityClass == .spectrum)
     #expect(asset.resourcePath == "spectrum/1040nested")
     #expect(asset.candidates.first?.url.absoluteString == "https://sns-img-bd.xhscdn.com/spectrum/1040nested")
+}
+
+@Test func genericWebpicIdentityRemainsPreviewOnly() throws {
+    let image: [String: Any] = [
+        "urlDefault": "https://sns-webpic-qc.xhscdn.com/display-only.webp",
+    ]
+    let asset = try #require(XiaohongshuMapper().imageAsset(
+        from: image, index: 0, referer: URL(string: "https://www.xiaohongshu.com/explore/1")!
+    ))
+    #expect(asset.resourceIdentityClass == .webpicDisplay)
+    #expect(ImageCandidatePolicy.saveable(asset.candidates, platform: .xiaohongshu).isEmpty)
 }
 
 @Test func originalCandidateMatrixUsesIdentityBeforeDomain() throws {

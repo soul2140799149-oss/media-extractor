@@ -105,15 +105,15 @@ struct MediaVideoPlayerView: View {
 
                 HStack(spacing: 12) {
                     Button("复制链接") { model.copySelectedVideoURL() }
-                        .buttonStyle(AppActionButtonStyle(kind: .secondary))
+                        .buttonStyle(AppButtonStyle(variant: .secondary))
                     Button("保存视频") { model.saveVideo() }
-                        .buttonStyle(AppActionButtonStyle(kind: .primary))
+                        .buttonStyle(AppButtonStyle(variant: .primary))
                 }
                 .disabled(model.isLoading)
 
                 if model.isLoading {
                     Button("取消当前任务") { model.cancelActiveOperation() }
-                        .buttonStyle(AppActionButtonStyle(kind: .neutral))
+                        .buttonStyle(AppButtonStyle(variant: .destructive))
                 }
             }
             .appCard()

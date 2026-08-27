@@ -101,11 +101,11 @@ private struct ResultTabButton: View {
         Button(action: action) {
             VStack(spacing: 9) {
                 Text(title)
-                    .font(.headline.weight(selected ? .bold : .semibold))
+                    .font(.headline.weight(.semibold))
                     .foregroundStyle(selected ? AppTheme.brandGreen : AppTheme.secondaryText)
                 Capsule()
                     .fill(selected ? AppTheme.brandGreen : Color.clear)
-                    .frame(height: 4)
+                    .frame(height: 3)
             }
             .padding(.top, 14)
             .frame(maxWidth: .infinity)

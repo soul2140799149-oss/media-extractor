@@ -19,6 +19,49 @@ public struct XVideoProvider: MediaProvider {
         let requestID = suppliedRequestID ?? UUID().uuidString
         let recorder = ParseTraceRecorder(requestID: requestID)
         var lastFailure: Error?
+        do {
+            let graphQL = try await graphQLTweet(postID: postID, requestID: requestID, recorder: recorder)
+            var payload = graphQL.parsed.payload
+            if !Self.containsTweetVideo(payload) {
+                let vmapURLs = try await vmapVideoURLs(
+                    graphQL.parsed.vmapURLs,
+                    requestID: requestID,
+                    recorder: recorder
+                )
+                let cardURLs = Self.uniqueURLs(graphQL.parsed.directCardURLs + vmapURLs)
+                if !cardURLs.isEmpty {
+                    payload["mediaDetails"] = [[
+                        "id_str": "\(postID)-card",
+                        "type": "video",
+                        "video_info": ["variants": cardURLs.map { url in
+                            [
+                                "url": url.absoluteString,
+                                "content_type": url.pathExtension.lowercased() == "m3u8"
+                                    ? "application/x-mpegURL" : "video/mp4",
+                            ]
+                        }],
+                    ]]
+                }
+            }
+            var result = try Self.map(
+                payload: payload,
+                postID: postID,
+                sourceURL: sourceURL,
+                response: graphQL.response,
+                requestID: requestID,
+                provider: "guest_graphql"
+            )
+            result.metadata["xRequestStrategy"] = "guest_graphql"
+            result.metadata["xTypeName"] = graphQL.parsed.typeName
+            result.metadata["xFallbackChain"] = "graphql"
+            result.metadata["xWebKitUsed"] = "false"
+            result.debug.attempts = await recorder.snapshot()
+            return result
+        } catch is CancellationError {
+            throw MediaError.cancelled
+        } catch {
+            lastFailure = error
+        }
         for strategy in XSyndicationRequestStrategy.allCases {
             do {
                 let endpoint = try Self.syndicationURL(postID: postID, strategy: strategy)
@@ -61,6 +104,7 @@ public struct XVideoProvider: MediaProvider {
                 result.metadata["xTopLevelVideoPresent"] = String(decoded.payload["video"] != nil)
                 result.metadata["xMediaDetailsCount"] = String((decoded.payload["mediaDetails"] as? [Any])?.count ?? 0)
                 result.metadata["xWebKitUsed"] = "false"
+                result.metadata["xFallbackChain"] = "graphql->syndication"
                 result.debug.attempts = await recorder.snapshot()
                 return result
             } catch is CancellationError {
@@ -71,6 +115,79 @@ public struct XVideoProvider: MediaProvider {
         }
         let reason = lastFailure.map { String(describing: type(of: $0)) } ?? "xSyndicationNoMedia"
         throw MediaError.webFallbackRequired("X 匿名 Syndication A/B 均未取得公开视频（\(reason)），请使用浏览器回退读取公开页面资源。")
+    }
+
+    private func graphQLTweet(
+        postID: String,
+        requestID: String,
+        recorder: ParseTraceRecorder
+    ) async throws -> (parsed: XGraphQLParsedTweet, response: HTTPResponse) {
+        let guestResponse = try await client.send(
+            HTTPRequest(
+                url: XAPIConfiguration.guestActivationURL,
+                method: .post,
+                headers: XAPIConfiguration.authorizationHeaders(),
+                body: Data(),
+                purpose: .page,
+                platform: .twitter,
+                maximumBodyBytes: 256 * 1024,
+                maximumRedirects: 0,
+                acceptedContentTypes: ["application/json", "text/plain"],
+                cacheMode: .reloadIgnoringCache,
+                trace: NetworkTraceContext(requestID: requestID, phase: "x_guest_activate", recorder: recorder)
+            ),
+            retryPolicy: .init(maximumAttempts: 2)
+        )
+        guard let activation = try JSONSerialization.jsonObject(with: guestResponse.body) as? [String: Any],
+              let guestToken = Self.string(activation["guest_token"])
+        else { throw MediaError.parse("X guest activation 未返回 guest_token。") }
+        let response = try await client.send(
+            HTTPRequest(
+                url: try XAPIConfiguration.graphQLURL(postID: postID),
+                headers: XAPIConfiguration.authorizationHeaders(guestToken: guestToken),
+                purpose: .page,
+                platform: .twitter,
+                maximumBodyBytes: 12 * 1024 * 1024,
+                maximumRedirects: 0,
+                acceptedContentTypes: ["application/json", "text/plain"],
+                cacheMode: .reloadIgnoringCache,
+                trace: NetworkTraceContext(requestID: requestID, phase: "x_graphql_tweet", recorder: recorder)
+            ),
+            retryPolicy: .init(maximumAttempts: 2)
+        )
+        return (try XGraphQLParser.parse(response.body), response)
+    }
+
+    private func vmapVideoURLs(
+        _ urls: [URL],
+        requestID: String,
+        recorder: ParseTraceRecorder
+    ) async throws -> [URL] {
+        var results: [URL] = []
+        for (index, url) in urls.prefix(4).enumerated() {
+            do {
+                let response = try await client.send(
+                    HTTPRequest(
+                        url: url,
+                        headers: HTTPClient.defaultHeaders(referer: URL(string: "https://x.com/")!, purpose: .video),
+                        purpose: .video,
+                        platform: .twitter,
+                        maximumBodyBytes: 2 * 1024 * 1024,
+                        maximumRedirects: 3,
+                        acceptedContentTypes: ["application/xml", "text/xml", "text/plain"],
+                        cacheMode: .reloadIgnoringCache,
+                        trace: NetworkTraceContext(requestID: requestID, phase: "x_vmap_\(index)", recorder: recorder)
+                    ),
+                    retryPolicy: .init(maximumAttempts: 1)
+                )
+                results.append(contentsOf: Self.videoURLs(fromVMAP: response.body))
+            } catch is CancellationError {
+                throw MediaError.cancelled
+            } catch {
+                continue
+            }
+        }
+        return Self.uniqueURLs(results)
     }
 
     static func syndicationURL(postID: String, strategy: XSyndicationRequestStrategy) throws -> URL {
@@ -114,11 +231,20 @@ public struct XVideoProvider: MediaProvider {
         postID: String,
         sourceURL: URL,
         response: HTTPResponse,
-        requestID: String
+        requestID: String,
+        provider: String = "syndication"
     ) throws -> MediaResult {
         var selectedPayload = payload
         var videos = videoAssets(from: payload, postID: postID)
         var sourceGroup = "target"
+        if videos.isEmpty, let retweeted = payload["retweeted_tweet"] as? [String: Any] {
+            let retweetedVideos = videoAssets(from: retweeted, postID: postID + "-retweet")
+            if !retweetedVideos.isEmpty {
+                videos = retweetedVideos
+                selectedPayload = retweeted
+                sourceGroup = "retweet"
+            }
+        }
         if videos.isEmpty, let quoted = payload["quoted_tweet"] as? [String: Any] {
             let quotedVideos = videoAssets(from: quoted, postID: postID + "-quoted")
             if !quotedVideos.isEmpty {
@@ -144,14 +270,14 @@ public struct XVideoProvider: MediaProvider {
             videos: videos,
             metadata: [
                 "contentID": postID,
-                "xProvider": "syndication",
+                "xProvider": provider,
                 "xVideoSourceGroup": sourceGroup,
                 "xVideoCount": String(videos.count),
                 "xImagesIgnored": "true",
             ],
             debug: MediaDebugInfo(
                 provider: "XVideoProvider",
-                parserPath: "syndication.\(sourceGroup)",
+                parserPath: "\(provider).\(sourceGroup)",
                 candidateCount: videos.reduce(0) { $0 + $1.variants.count },
                 httpStatus: response.statusCode,
                 requestID: requestID
@@ -254,7 +380,7 @@ public struct XVideoProvider: MediaProvider {
         return results
     }
 
-    private static func variants(from raw: [Any], mediaIndex: Int) -> [VideoVariant] {
+    static func variants(from raw: [Any], mediaIndex: Int) -> [VideoVariant] {
         var seen: Set<String> = []
         var hls: [VideoVariant] = []
         var mp4: [VideoVariant] = []
@@ -265,7 +391,7 @@ public struct XVideoProvider: MediaProvider {
                   PlatformRouter.hostMatches(PlatformRouter.normalizedHost(url), roots: ["video.twimg.com"]),
                   seen.insert(url.absoluteString).inserted
             else { continue }
-            let contentType = (string(item["content_type"]) ?? "").lowercased()
+            let contentType = (string(item["content_type"]) ?? string(item["contentType"]) ?? "").lowercased()
             let isHLS = contentType.contains("mpegurl") || url.pathExtension.lowercased() == "m3u8"
             let isMP4 = contentType == "video/mp4" || url.pathExtension.lowercased() == "mp4"
             guard isHLS || isMP4 else { continue }
@@ -276,7 +402,7 @@ public struct XVideoProvider: MediaProvider {
                 width: dimensions.0,
                 height: dimensions.1,
                 codec: isMP4 ? "h264" : nil,
-                bitrate: positiveInt(item["bitrate"]),
+                bitrate: positiveInt(item["bitrate"] ?? item["bit_rate"]),
                 priority: isHLS ? 0 : 10,
                 headers: HTTPClient.defaultHeaders(referer: URL(string: "https://x.com/")!, purpose: .video),
                 sourceField: isHLS ? "mediaDetails.video_info.variants.hls" : "mediaDetails.video_info.variants.mp4",
@@ -307,6 +433,45 @@ public struct XVideoProvider: MediaProvider {
         }
         for index in mp4.indices { mp4[index].priority = 10 + index }
         return hls + mp4
+    }
+
+    private static func containsTweetVideo(_ payload: [String: Any]) -> Bool {
+        if !videoAssets(from: payload, postID: "probe").isEmpty { return true }
+        if let retweeted = payload["retweeted_tweet"] as? [String: Any],
+           !videoAssets(from: retweeted, postID: "probe-retweet").isEmpty { return true }
+        if let quoted = payload["quoted_tweet"] as? [String: Any],
+           !videoAssets(from: quoted, postID: "probe-quoted").isEmpty { return true }
+        return false
+    }
+
+    static func videoURLs(fromVMAP data: Data) -> [URL] {
+        guard let xml = String(data: data, encoding: .utf8) else { return [] }
+        let patterns = [
+            #"videoVariant[^>]+url=[\"']([^\"']+)[\"']"#,
+            #"<MediaFile[^>]*>([^<]+)</MediaFile>"#,
+        ]
+        var urls: [URL] = []
+        for pattern in patterns {
+            guard let expression = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else { continue }
+            let range = NSRange(xml.startIndex..<xml.endIndex, in: xml)
+            for match in expression.matches(in: xml, range: range) where match.numberOfRanges > 1 {
+                guard let valueRange = Range(match.range(at: 1), in: xml) else { continue }
+                let raw = String(xml[valueRange])
+                    .replacingOccurrences(of: "&amp;", with: "&")
+                    .replacingOccurrences(of: "&quot;", with: "\"")
+                guard let url = URL(string: raw.removingPercentEncoding ?? raw),
+                      PlatformRouter.hostMatches(PlatformRouter.normalizedHost(url), roots: ["video.twimg.com"]),
+                      ["mp4", "m3u8"].contains(url.pathExtension.lowercased())
+                else { continue }
+                urls.append(url)
+            }
+        }
+        return uniqueURLs(urls)
+    }
+
+    private static func uniqueURLs(_ urls: [URL]) -> [URL] {
+        var seen: Set<String> = []
+        return urls.filter { seen.insert($0.absoluteString).inserted }
     }
 
     private static func makeAsset(id: String, variants: [VideoVariant], poster: String?, duration: Double?) -> VideoAsset? {

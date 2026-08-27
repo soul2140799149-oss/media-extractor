@@ -8,13 +8,11 @@ struct GalleryView: View {
             VStack(alignment: .leading, spacing: 16) {
                 HStack(alignment: .top, spacing: 12) {
                     Text(result.title.isEmpty ? "图片结果" : result.title)
-                        .font(.title3.weight(.bold))
+                        .font(.title3.weight(.semibold))
                         .foregroundStyle(AppTheme.primaryText)
                         .lineLimit(2)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                    Text(model.isSelectedImageLivePhoto
-                         ? "LIVE · \(model.selectedImageIndex + 1) / \(result.images.count)"
-                         : "\(model.selectedImageIndex + 1) / \(result.images.count)")
+                    Text("\(model.selectedImageIndex + 1) / \(result.images.count)")
                         .font(.subheadline.weight(.bold))
                         .foregroundStyle(AppTheme.brandGreen)
                         .padding(.horizontal, 10)
@@ -33,11 +31,14 @@ struct GalleryView: View {
 
                 HStack(spacing: 10) {
                     Button("复制链接") { model.copyCurrentImageURL() }
-                        .buttonStyle(AppActionButtonStyle(kind: .secondary))
-                    Button(model.isSelectedImageLivePhoto ? "保存实况 \(model.selectedImageIndex + 1)" : "保存图 \(model.selectedImageIndex + 1)") { model.saveCurrentImage() }
-                        .buttonStyle(AppActionButtonStyle(kind: .primary))
+                        .buttonStyle(AppButtonStyle(variant: .secondary))
+                        .accessibilityLabel("复制当前图片链接")
+                    Button("保存图 \(model.selectedImageIndex + 1)") { model.saveCurrentImage() }
+                        .buttonStyle(AppButtonStyle(variant: .primary))
+                        .accessibilityLabel("保存当前图片")
                     Button("保存全部") { model.saveAllImages() }
-                        .buttonStyle(AppActionButtonStyle(kind: .secondary))
+                        .buttonStyle(AppButtonStyle(variant: .accentSecondary))
+                        .accessibilityLabel("保存全部")
                 }
                 .disabled(model.isLoading)
             }
@@ -50,7 +51,7 @@ struct GalleryView: View {
 
     private var preview: some View {
         ZStack {
-            Color.black
+            AppTheme.insetBackground
             if let image = model.previewImage {
                 Image(uiImage: image)
                     .resizable()
@@ -63,20 +64,24 @@ struct GalleryView: View {
                     Text("暂时无法显示预览")
                         .font(.subheadline.weight(.semibold))
                 }
-                .foregroundStyle(.white.opacity(0.86))
+                .foregroundStyle(Color(uiColor: .systemOrange))
             } else {
                 VStack(spacing: 11) {
                     ProgressView()
-                        .tint(.white)
+                        .tint(AppTheme.brandGreen)
                     Text("正在载入低清预览")
                         .font(.subheadline)
-                        .foregroundStyle(.white.opacity(0.8))
+                        .foregroundStyle(AppTheme.secondaryText)
                 }
             }
         }
         .frame(maxWidth: .infinity)
         .aspectRatio(0.78, contentMode: .fit)
-        .clipShape(RoundedRectangle(cornerRadius: 21, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: 15, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 15, style: .continuous)
+                .stroke(AppTheme.separator.opacity(0.35), lineWidth: 0.5)
+        }
         .accessibilityLabel("当前图片预览")
     }
 
@@ -88,8 +93,9 @@ struct GalleryView: View {
                 Label("上一张", systemImage: "chevron.left")
                     .frame(maxWidth: .infinity)
             }
-            .buttonStyle(AppActionButtonStyle(kind: .neutral))
+            .buttonStyle(AppButtonStyle(variant: .secondary))
             .disabled(model.selectedImageIndex == 0 || model.isLoading)
+            .accessibilityLabel("上一张")
 
             Button {
                 model.selectImage(model.selectedImageIndex + 1)
@@ -97,15 +103,16 @@ struct GalleryView: View {
                 Label("下一张", systemImage: "chevron.right")
                     .frame(maxWidth: .infinity)
             }
-            .buttonStyle(AppActionButtonStyle(kind: .neutral))
+            .buttonStyle(AppButtonStyle(variant: .secondary))
             .disabled(model.selectedImageIndex + 1 >= count || model.isLoading)
+            .accessibilityLabel("下一张")
         }
     }
 
     private var previewStatus: some View {
         HStack(alignment: .top, spacing: 9) {
             Image(systemName: model.previewErrorMessage == nil ? "checkmark.circle.fill" : "exclamationmark.circle.fill")
-                .foregroundStyle(model.previewErrorMessage == nil ? AppTheme.brandGreen : .red)
+                .foregroundStyle(model.previewErrorMessage == nil ? AppTheme.brandGreen : Color(uiColor: .systemOrange))
             Text(model.previewErrorMessage ?? model.previewStatusText)
                 .font(.footnote)
                 .foregroundStyle(AppTheme.secondaryText)

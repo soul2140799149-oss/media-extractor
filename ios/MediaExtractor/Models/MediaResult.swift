@@ -56,7 +56,6 @@ public struct MediaResult: Codable, Equatable, Sendable {
     public var text: String
     public var images: [ImageAsset]
     public var videos: [VideoAsset]
-    public var livePhotos: [LivePhotoAsset]
     public var metadata: [String: String]
     public var debug: MediaDebugInfo
 
@@ -70,7 +69,6 @@ public struct MediaResult: Codable, Equatable, Sendable {
         text: String = "",
         images: [ImageAsset] = [],
         videos: [VideoAsset] = [],
-        livePhotos: [LivePhotoAsset] = [],
         metadata: [String: String] = [:],
         debug: MediaDebugInfo = .init()
     ) {
@@ -83,7 +81,6 @@ public struct MediaResult: Codable, Equatable, Sendable {
         self.text = text
         self.images = images
         self.videos = videos
-        self.livePhotos = livePhotos
         self.metadata = metadata
         self.debug = debug
     }
