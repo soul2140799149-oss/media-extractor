@@ -474,11 +474,14 @@ enum DouyinWatermarkClassifier {
         if lowerField.hasPrefix("bit_rate[") && isPlayField {
             return .init(risk: .clean, status: "eligible_playback", evidence: ["bit_rate_play_addr"])
         }
-        if isPlayField || isDirectCDN {
+        if isPlayField {
             return .init(risk: .clean, status: "eligible_playback", evidence: [isDirectCDN ? "direct_douyinvod" : "structured_play_addr"])
         }
         if path.contains("/aweme/v1/play"), query.contains(where: { $0.name.lowercased() == "watermark" && $0.value == "0" }) {
             return .init(risk: .clean, status: "eligible_playback", evidence: ["playback_endpoint_watermark_0"])
+        }
+        if isDirectCDN {
+            return .init(risk: .unknown, status: "fallback_playback", evidence: ["direct_cdn_without_structured_play_provenance"])
         }
         return .init(risk: .unknown, status: "fallback_playback", evidence: ["unclassified_playback"])
     }

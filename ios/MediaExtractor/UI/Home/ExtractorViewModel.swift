@@ -474,7 +474,7 @@ final class ExtractorViewModel: ObservableObject {
                 } else {
                     statusMessage = "直接候选与一次元数据刷新均失败；未退回水印源"
                     if var current = self.result {
-                        current.debug.webFallbackReason = "direct_candidates_exhausted_after_single_metadata_refresh"
+                        current.debug.fallbackReason = "direct_candidates_exhausted_after_single_metadata_refresh"
                         self.result = current
                     }
                 }

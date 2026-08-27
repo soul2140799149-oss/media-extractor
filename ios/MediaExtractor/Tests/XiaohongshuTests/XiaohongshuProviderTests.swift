@@ -184,6 +184,22 @@ func extractsSupportedNoteIDPaths(value: String) {
     #expect(asset?.candidates.last?.isKnownWatermarkedSource == true)
 }
 
+@Test func explicitOriginalSceneWithTemplateRemainsStrictlySelectable() throws {
+    let image: [String: Any] = [
+        "infoList": [[
+            "imageScene": "ORI",
+            "url": "https://sns-img-bd.xhscdn.com/notes_pre_post/original!format_webp",
+        ]],
+    ]
+    let asset = try #require(XiaohongshuMapper().imageAsset(
+        from: image,
+        index: 0,
+        referer: URL(string: "https://www.xiaohongshu.com/explore/1")!
+    ))
+    let strict = ImageCandidatePolicy.selectable(asset.candidates, platform: .xiaohongshu)
+    #expect(strict.contains { $0.provenance == .xhsInfoOriginal })
+}
+
 @Test func strictSelectionDoesNotFallBackToProcessedDisplay() async throws {
     let image: [String: Any] = [
         "infoList": [["imageScene": "WB_DFT", "url": "https://sns-webpic-qc.xhscdn.com/notes_pre_post/item!nd_dft_wlteh_webp_3"]],

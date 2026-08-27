@@ -149,7 +149,8 @@ struct XiaohongshuMapper {
                         fileID: explicitFileID,
                         dataSize: ProviderParsing.firstInt(info, keys: "fileSize", "data_size") ?? ProviderParsing.firstInt(image, keys: "fileSize"),
                         isOriginal: isOriginalScene,
-                        isKnownWatermarkedSource: suspectedDiscovery || upper.contains("H5_DTL") || isProcessedDisplayURL(url),
+                        isKnownWatermarkedSource: suspectedDiscovery || upper.contains("H5_DTL")
+                            || (!isOriginalScene && isProcessedDisplayURL(url)),
                         provenance: isOriginalScene ? .xhsInfoOriginal : .xhsPreview,
                         mirrorIndex: mirror,
                         selectionVersion: Self.candidateSelectionVersion
