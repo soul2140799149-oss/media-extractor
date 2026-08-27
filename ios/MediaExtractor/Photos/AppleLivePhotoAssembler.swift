@@ -173,13 +173,14 @@ public actor AppleLivePhotoAssembler {
         exporter.outputURL = destination
         exporter.outputFileType = .mov
         exporter.shouldOptimizeForNetworkUse = false
+        let exportBox = LivePhotoExportSessionBox(exporter)
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-            exporter.exportAsynchronously {
-                switch exporter.status {
+            exportBox.exporter.exportAsynchronously {
+                switch exportBox.exporter.status {
                 case .completed: continuation.resume()
                 case .cancelled: continuation.resume(throwing: MediaError.cancelled)
                 default:
-                    continuation.resume(throwing: exporter.error ?? MediaError.livePhotoAssemblyFailed("H.264 兼容转码失败。"))
+                    continuation.resume(throwing: exportBox.exporter.error ?? MediaError.livePhotoAssemblyFailed("H.264 兼容转码失败。"))
                 }
             }
         }
@@ -187,7 +188,7 @@ public actor AppleLivePhotoAssembler {
 }
 
 private final class LivePhotoVideoWriter: @unchecked Sendable {
-    private struct TrackPipe {
+    private final class TrackPipe: @unchecked Sendable {
         let input: AVAssetWriterInput
         let output: AVAssetReaderTrackOutput
         let queue: DispatchQueue
@@ -328,19 +329,27 @@ private final class LivePhotoVideoWriter: @unchecked Sendable {
                 }
             }
         }
-        group.notify(queue: DispatchQueue(label: "mediaextractor.livephoto.finish")) { [reader, writer] in
-            if reader.status == .failed {
-                writer.cancelWriting()
-                completion(.failure(reader.error ?? MediaError.livePhotoAssemblyFailed("读取动态资源失败。")))
+        group.notify(queue: DispatchQueue(label: "mediaextractor.livephoto.finish")) { [self] in
+            if self.reader.status == .failed {
+                self.writer.cancelWriting()
+                completion(.failure(self.reader.error ?? MediaError.livePhotoAssemblyFailed("读取动态资源失败。")))
                 return
             }
-            writer.finishWriting {
-                if writer.status == .completed {
+            self.writer.finishWriting {
+                if self.writer.status == .completed {
                     completion(.success(()))
                 } else {
-                    completion(.failure(writer.error ?? MediaError.livePhotoAssemblyFailed("写入 paired MOV 失败。")))
+                    completion(.failure(self.writer.error ?? MediaError.livePhotoAssemblyFailed("写入 paired MOV 失败。")))
                 }
             }
         }
+    }
+}
+
+private final class LivePhotoExportSessionBox: @unchecked Sendable {
+    let exporter: AVAssetExportSession
+
+    init(_ exporter: AVAssetExportSession) {
+        self.exporter = exporter
     }
 }
