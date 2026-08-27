@@ -606,3 +606,32 @@ func parsesEverySupportedXStatusPath(value: String) {
     ])
     #expect(urls.isEmpty)
 }
+
+@Test func xwkObservedMediaWinsOverGenericLoginCTAInEmbedHTML() throws {
+    let source = URL(string: "https://x.com/user/status/123")!
+    let result = try XVideoProvider(client: HTTPClient()).parseWebSnapshot(
+        html: "<a>Log in to X</a>",
+        sourceURL: source,
+        resolvedURL: source,
+        resourceURLs: [URL(string: "https://video.twimg.com/640x360/public.mp4")!]
+    )
+    #expect(result.videos.first?.downloadVariants.first?.url.lastPathComponent == "public.mp4")
+}
+
+@Test func mp4OrderingUsesBitrateBeforeURLDimensions() throws {
+    let payload: [String: Any] = ["mediaDetails": [[
+        "type": "video", "video_info": ["variants": [
+            ["content_type": "video/mp4", "bitrate": 256_000, "url": "https://video.twimg.com/1920x1080/low.mp4"],
+            ["content_type": "video/mp4", "bitrate": 2_176_000, "url": "https://video.twimg.com/640x360/high.mp4"],
+        ]],
+    ]]]
+    let source = URL(string: "https://x.com/user/status/123")!
+    let result = try XVideoProvider.map(
+        payload: payload,
+        postID: "123",
+        sourceURL: source,
+        response: HTTPResponse(finalURL: source, statusCode: 200, headers: [:], body: Data()),
+        requestID: "bitrate"
+    )
+    #expect(result.videos.first?.downloadVariants.first?.url.lastPathComponent == "high.mp4")
+}

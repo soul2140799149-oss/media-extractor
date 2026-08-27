@@ -117,11 +117,11 @@ enum XGraphQLParser {
             legacy["user"] = user
         }
         if let quoted = ((result["quoted_status_result"] as? [String: Any])?["result"] as? [String: Any]),
-           let normalized = try? normalizedNestedTweet(quoted) {
+           let normalized = try? normalizedNestedTweet(quoted, depth: 1) {
             legacy["quoted_tweet"] = normalized
         }
         if let retweeted = ((legacy["retweeted_status_result"] as? [String: Any])?["result"] as? [String: Any]),
-           let normalized = try? normalizedNestedTweet(retweeted) {
+           let normalized = try? normalizedNestedTweet(retweeted, depth: 1) {
             legacy["retweeted_tweet"] = normalized
         }
 
@@ -161,11 +161,21 @@ enum XGraphQLParser {
         return value
     }
 
-    private static func normalizedNestedTweet(_ value: [String: Any]) throws -> [String: Any] {
+    private static func normalizedNestedTweet(_ value: [String: Any], depth: Int) throws -> [String: Any] {
         let result = try unwrapTweet(value)
         var legacy = result["legacy"] as? [String: Any] ?? [:]
         if let card = (result["card"] as? [String: Any])?["legacy"] as? [String: Any] {
             legacy["card"] = card
+        }
+        if depth < 2,
+           let quoted = ((result["quoted_status_result"] as? [String: Any])?["result"] as? [String: Any]),
+           let normalized = try? normalizedNestedTweet(quoted, depth: depth + 1) {
+            legacy["quoted_tweet"] = normalized
+        }
+        if depth < 2,
+           let retweeted = ((legacy["retweeted_status_result"] as? [String: Any])?["result"] as? [String: Any]),
+           let normalized = try? normalizedNestedTweet(retweeted, depth: depth + 1) {
+            legacy["retweeted_tweet"] = normalized
         }
         return legacy
     }

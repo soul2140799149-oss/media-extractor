@@ -288,28 +288,17 @@ public struct XVideoProvider: MediaProvider {
         requestID: String,
         provider: String = "syndication"
     ) throws -> MediaResult {
-        var selectedPayload = payload
-        var videos = videoAssets(from: payload, postID: postID)
-        var sourceGroup = "target"
-        if videos.isEmpty, let retweeted = payload["retweeted_tweet"] as? [String: Any] {
-            let retweetedVideos = videoAssets(from: retweeted, postID: postID + "-retweet")
-            if !retweetedVideos.isEmpty {
-                videos = retweetedVideos
-                selectedPayload = retweeted
-                sourceGroup = "retweet"
-            }
-        }
-        if videos.isEmpty, let quoted = payload["quoted_tweet"] as? [String: Any] {
-            let quotedVideos = videoAssets(from: quoted, postID: postID + "-quoted")
-            if !quotedVideos.isEmpty {
-                videos = quotedVideos
-                selectedPayload = quoted
-                sourceGroup = "quoted"
-            }
-        }
-        guard !videos.isEmpty else {
+        guard let selection = videoSelection(
+            from: payload,
+            postID: postID,
+            group: "target",
+            depth: 0
+        ) else {
             throw MediaError.missingMedia
         }
+        let selectedPayload = selection.payload
+        let videos = selection.videos
+        let sourceGroup = selection.group
         let text = string(payload["text"]) ?? string(selectedPayload["text"]) ?? ""
         let user = payload["user"] as? [String: Any]
         let author = string(user?["name"]) ?? string(user?["screen_name"])
@@ -346,16 +335,17 @@ public struct XVideoProvider: MediaProvider {
         resourceURLs: [URL] = []
     ) throws -> MediaResult {
         let lowerHTML = html.lowercased()
-        if lowerHTML.contains("account is protected") || lowerHTML.contains("log in to x")
-            || lowerHTML.contains("age verification") || lowerHTML.contains("年龄验证") {
-            throw MediaError.parse("该 X 帖子需要登录、年龄验证或属于受保护账号，应用不会绕过访问限制。")
-        }
         let urls = (resourceURLs + URLExtractor().extractURLs(from: html)).filter { url in
             PlatformRouter.hostMatches(PlatformRouter.normalizedHost(url), roots: ["video.twimg.com"])
                 && ["mp4", "m3u8"].contains(url.pathExtension.lowercased())
         }
         var seen: Set<String> = []
         let unique = urls.filter { seen.insert($0.absoluteString).inserted }
+        if unique.isEmpty,
+           lowerHTML.contains("account is protected") || lowerHTML.contains("log in to x")
+            || lowerHTML.contains("age verification") || lowerHTML.contains("年龄验证") {
+            throw MediaError.parse("该 X 帖子需要登录、年龄验证或属于受保护账号，应用不会绕过访问限制。")
+        }
         let raw = unique.map { url -> [String: Any] in
             let hls = url.pathExtension.lowercased() == "m3u8"
             return [
@@ -454,6 +444,36 @@ public struct XVideoProvider: MediaProvider {
         return results
     }
 
+    private static func videoSelection(
+        from payload: [String: Any],
+        postID: String,
+        group: String,
+        depth: Int
+    ) -> (videos: [VideoAsset], payload: [String: Any], group: String)? {
+        let direct = videoAssets(from: payload, postID: postID)
+        if !direct.isEmpty { return (direct, payload, group) }
+        guard depth < 2 else { return nil }
+        if let retweeted = payload["retweeted_tweet"] as? [String: Any],
+           let selection = videoSelection(
+                from: retweeted,
+                postID: postID + "-retweet",
+                group: group == "target" ? "retweet" : group + ".retweet",
+                depth: depth + 1
+           ) {
+            return selection
+        }
+        if let quoted = payload["quoted_tweet"] as? [String: Any],
+           let selection = videoSelection(
+                from: quoted,
+                postID: postID + "-quoted",
+                group: group == "target" ? "quoted" : group + ".quoted",
+                depth: depth + 1
+           ) {
+            return selection
+        }
+        return nil
+    }
+
     static func variants(from raw: [Any], mediaIndex: Int) -> [VideoVariant] {
         var seen: Set<String> = []
         var hls: [VideoVariant] = []
@@ -495,14 +515,14 @@ public struct XVideoProvider: MediaProvider {
             if isHLS { hls.append(candidate) } else { mp4.append(candidate) }
         }
         mp4.sort {
-            let leftPixels = ($0.width ?? 0) * ($0.height ?? 0)
-            let rightPixels = ($1.width ?? 0) * ($1.height ?? 0)
-            if leftPixels != rightPixels { return leftPixels > rightPixels }
             switch ($0.bitrate, $1.bitrate) {
-            case let (left?, right?): return left > right
+            case let (left?, right?) where left != right: return left > right
             case (_?, nil): return true
             case (nil, _?): return false
-            case (nil, nil): return false
+            default:
+                let leftPixels = ($0.width ?? 0) * ($0.height ?? 0)
+                let rightPixels = ($1.width ?? 0) * ($1.height ?? 0)
+                return leftPixels > rightPixels
             }
         }
         for index in mp4.indices { mp4[index].priority = 10 + index }
@@ -510,12 +530,7 @@ public struct XVideoProvider: MediaProvider {
     }
 
     private static func containsTweetVideo(_ payload: [String: Any]) -> Bool {
-        if !videoAssets(from: payload, postID: "probe").isEmpty { return true }
-        if let retweeted = payload["retweeted_tweet"] as? [String: Any],
-           !videoAssets(from: retweeted, postID: "probe-retweet").isEmpty { return true }
-        if let quoted = payload["quoted_tweet"] as? [String: Any],
-           !videoAssets(from: quoted, postID: "probe-quoted").isEmpty { return true }
-        return false
+        videoSelection(from: payload, postID: "probe", group: "target", depth: 0) != nil
     }
 
     static func videoURLs(fromVMAP data: Data) -> [URL] {
@@ -630,15 +645,28 @@ public struct XVideoProvider: MediaProvider {
 
     private static func addXCandidateCookies(_ cookies: [HTTPCookie], to result: inout MediaResult) {
         guard !cookies.isEmpty else { return }
-        let header = HTTPCookie.requestHeaderFields(with: cookies)
         for videoIndex in result.videos.indices {
             for index in result.videos[videoIndex].variants.indices {
+                let header = xCookieHeaders(cookies, for: result.videos[videoIndex].variants[index].url)
                 result.videos[videoIndex].variants[index].headers.merge(header) { _, new in new }
             }
             for index in result.videos[videoIndex].downloadVariants.indices {
+                let header = xCookieHeaders(cookies, for: result.videos[videoIndex].downloadVariants[index].url)
                 result.videos[videoIndex].downloadVariants[index].headers.merge(header) { _, new in new }
             }
         }
+    }
+
+    private static func xCookieHeaders(_ cookies: [HTTPCookie], for url: URL) -> [String: String] {
+        let host = PlatformRouter.normalizedHost(url)
+        let path = url.path.isEmpty ? "/" : url.path
+        let matching = cookies.filter { cookie in
+            let domain = cookie.domain.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "."))
+            let domainMatches = host == domain || host.hasSuffix(".\(domain)")
+            let cookiePath = cookie.path.isEmpty ? "/" : cookie.path
+            return domainMatches && path.hasPrefix(cookiePath)
+        }
+        return HTTPCookie.requestHeaderFields(with: matching)
     }
 
     private static let features = [

@@ -219,6 +219,9 @@ final class ExtractorViewModel: ObservableObject {
                     phaseText = "解析完成"
                     statusMessage = "自动 WebKit fallback 解析完成"
                     preparePlayer()
+                } catch is CancellationError {
+                    phaseText = "已取消"
+                    statusMessage = "任务已取消"
                 } catch {
                     do {
                         phaseText = "最后备用解析"
@@ -237,6 +240,9 @@ final class ExtractorViewModel: ObservableObject {
                         phaseText = "解析完成"
                         statusMessage = "备用解析完成"
                         preparePlayer()
+                    } catch is CancellationError {
+                        phaseText = "已取消"
+                        statusMessage = "任务已取消"
                     } catch {
                         guard generation == operationGeneration else { return }
                         errorMessage = "暂时无法解析这条 X 视频，已尝试全部公开方式。"
