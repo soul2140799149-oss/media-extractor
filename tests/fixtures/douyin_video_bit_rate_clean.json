@@ -1,0 +1,22 @@
+{
+  "item": {
+    "video": {
+      "bit_rate": [
+        {
+          "bit_rate": 2500000,
+          "gear_name": "normal_1080",
+          "play_addr": {
+            "url_list": [
+              "https://v3.douyinvod.com/signed/no-extension?token=fixture"
+            ]
+          }
+        }
+      ]
+    }
+  },
+  "expected": {
+    "provenance": "douyinBitRatePlayAddr",
+    "sourceTrust": "originalStrong",
+    "watermarkRisk": "clean"
+  }
+}

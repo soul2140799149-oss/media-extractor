@@ -106,10 +106,10 @@ private actor DouyinPageTransport: HTTPTransport {
         "download_suffix_logo_addr": ["url_list": ["https://v11.douyinvod.com/logo?logo_name=fake"]],
     ]]
     let asset = DouyinMapper().videoAsset(from: video, referer: URL(string: "https://www.douyin.com/video/1")!)
-    #expect(asset?.variants.contains { $0.watermarkRisk == .clean } == true)
+    #expect(asset?.variants.contains { $0.watermarkRisk == .cleanPreferred } == true)
     #expect(asset?.variants.contains { $0.watermarkRisk == .unknown } == true)
-    #expect(asset?.variants.contains { $0.watermarkRisk == .watermarked } == false)
-    #expect(asset?.diagnosticVariants.filter { $0.watermarkRisk == .watermarked }.count == 2)
+    #expect(asset?.variants.contains { $0.watermarkRisk == .watermarkedKnown } == false)
+    #expect(asset?.diagnosticVariants.filter { $0.watermarkRisk == .watermarkedKnown }.count == 2)
     #expect(asset?.diagnosticVariants.first { $0.sourceField.contains("download_addr") }?.classifierReason.contains("url_mps_logo") == true)
 }
 
@@ -120,9 +120,36 @@ private actor DouyinPageTransport: HTTPTransport {
     ]]
     let asset = DouyinMapper().videoAsset(from: video, referer: URL(string: "https://www.douyin.com/video/1")!)
     #expect(asset?.variants.count == 2)
-    #expect(asset?.variants.allSatisfy { $0.watermarkRisk == .clean } == true)
+    #expect(asset?.variants.allSatisfy { $0.watermarkRisk == .cleanPreferred } == true)
     #expect(asset?.variants.allSatisfy { $0.url.query?.contains("watermark=0") != true } == true)
     #expect(asset?.variants.first?.provenance == .douyinBitRatePlayAddr)
+}
+
+@Test func rootPlayAddrIsPreviewableAndSaveableWithoutWatermarkZero() throws {
+    let item: [String: Any] = [
+        "video": ["play_addr": ["url_list": ["https://v3.douyinvod.com/signed/no-extension?token=opaque"]]],
+    ]
+    let asset = try #require(DouyinMapper().videoAsset(
+        from: item,
+        referer: URL(string: "https://www.douyin.com/video/1")!
+    ))
+    let root = try #require(asset.variants.first { $0.provenance == .douyinRootPlayAddr })
+    #expect(root.watermarkRisk == .cleanPreferred)
+    #expect(root.sourceTrust == .originalProbable)
+    #expect(VideoCandidatePolicy.saveable([root], platform: .douyin).count == 1)
+}
+
+@Test func playWMCreatesDerivedPlayButBlocksOriginal() throws {
+    let item: [String: Any] = [
+        "video": ["play_addr": ["url_list": ["https://www.douyin.com/aweme/v1/playwm/?video_id=abc&token=opaque"]]],
+    ]
+    let asset = try #require(DouyinMapper().videoAsset(
+        from: item,
+        referer: URL(string: "https://www.douyin.com/video/1")!
+    ))
+    #expect(asset.variants.contains { $0.provenance == .douyinDerivedPlay && $0.url.path.contains("/play/") })
+    #expect(asset.variants.contains { $0.url.path.contains("playwm") } == false)
+    #expect(asset.diagnosticVariants.contains { $0.url.path.contains("playwm") && $0.watermarkRisk == .watermarkedKnown })
 }
 
 @Test func unmarkedDownloadAddrIsUnknownButStrictlyExcluded() {
@@ -132,7 +159,8 @@ private actor DouyinPageTransport: HTTPTransport {
     let asset = DouyinMapper().videoAsset(from: video, referer: URL(string: "https://www.douyin.com/video/1")!)
     #expect(asset?.diagnosticVariants.first?.watermarkRisk == .unknown)
     #expect(asset?.diagnosticVariants.first?.provenance == .douyinDownloadAddr)
-    #expect(asset?.variants.isEmpty == true)
+    #expect(asset?.variants.count == 1)
+    #expect(VideoCandidatePolicy.saveable(asset?.downloadVariants ?? [], platform: .douyin).isEmpty)
 }
 
 @Test func onlyKnownWatermarkedSourceProducesNoSelectableVariant() {
@@ -141,7 +169,7 @@ private actor DouyinPageTransport: HTTPTransport {
     ]]
     let asset = DouyinMapper().videoAsset(from: video, referer: URL(string: "https://www.douyin.com/video/1")!)
     #expect(asset?.variants.isEmpty == true)
-    #expect(asset?.diagnosticVariants.first?.watermarkRisk == .watermarked)
+    #expect(asset?.diagnosticVariants.first?.watermarkRisk == .watermarkedKnown)
 }
 
 @Test func unknownWebCandidateRemainsUnknown() {
@@ -162,7 +190,7 @@ func URLWatermarkMarkersAreAlwaysKnownWatermarked(value: String) {
     let result = DouyinWatermarkClassifier.classify(
         field: "json_ld.video", url: URL(string: value)!, local: nil, parent: [:]
     )
-    #expect(result.risk == .watermarked)
+    #expect(result.risk == .watermarkedKnown)
 }
 
 @Test func retriesIncomplete200PageOnceWithoutCache() async throws {

@@ -12,7 +12,9 @@ struct GalleryView: View {
                         .foregroundStyle(AppTheme.primaryText)
                         .lineLimit(2)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                    Text("\(model.selectedImageIndex + 1) / \(result.images.count)")
+                    Text(model.isSelectedImageLivePhoto
+                         ? "LIVE · \(model.selectedImageIndex + 1) / \(result.images.count)"
+                         : "\(model.selectedImageIndex + 1) / \(result.images.count)")
                         .font(.subheadline.weight(.bold))
                         .foregroundStyle(AppTheme.brandGreen)
                         .padding(.horizontal, 10)
@@ -32,7 +34,7 @@ struct GalleryView: View {
                 HStack(spacing: 10) {
                     Button("复制链接") { model.copyCurrentImageURL() }
                         .buttonStyle(AppActionButtonStyle(kind: .secondary))
-                    Button("保存图 \(model.selectedImageIndex + 1)") { model.saveCurrentImage() }
+                    Button(model.isSelectedImageLivePhoto ? "保存实况 \(model.selectedImageIndex + 1)" : "保存图 \(model.selectedImageIndex + 1)") { model.saveCurrentImage() }
                         .buttonStyle(AppActionButtonStyle(kind: .primary))
                     Button("保存全部") { model.saveAllImages() }
                         .buttonStyle(AppActionButtonStyle(kind: .secondary))

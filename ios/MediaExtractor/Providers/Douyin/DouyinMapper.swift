@@ -36,7 +36,10 @@ struct DouyinMapper {
                         url: url,
                         priority: 100,
                         headers: HTTPClient.defaultHeaders(referer: response.finalURL, purpose: .image),
-                        sourceField: "json_ld.image"
+                        sourceField: "json_ld.image",
+                        sourceTrust: .displayUnknown,
+                        platform: .douyin,
+                        parserSource: "json_ld"
                     )],
                     sourceArray: "json_ld.image"
                 )
@@ -52,6 +55,9 @@ struct DouyinMapper {
                 headers: HTTPClient.defaultHeaders(referer: response.finalURL, purpose: .video),
                 sourceField: "json_ld.video",
                 watermarkRisk: classification.risk,
+                sourceTrust: .displayUnknown,
+                platform: .douyin,
+                parserSource: "json_ld",
                 classifierReason: classification.evidence,
                 status: classification.status,
                 sourceStrategy: sourceStrategy(field: "json_ld.video", url: url)
@@ -71,12 +77,14 @@ struct DouyinMapper {
             return LivePhotoAsset(
                 id: "douyin-live-\(asset.index)",
                 imageIndex: asset.index,
+                platform: .douyin,
                 resourceID: asset.resourceID,
                 imageCandidates: asset.candidates,
                 videoCandidates: asset.livePhotoVideoCandidates
             )
         }
         let videoDiagnostics = videos.first?.diagnosticVariants ?? []
+        let selectedVideo = videos.first?.variants.first
         return MediaResult(
             platform: .douyin,
             sourceURL: sourceURL,
@@ -90,9 +98,24 @@ struct DouyinMapper {
             livePhotos: videos.isEmpty ? livePhotos : [],
             metadata: [
                 "contentID": page.workID ?? "",
-                "douyinCleanCandidates": String(videoDiagnostics.filter { $0.watermarkRisk == .clean }.count),
+                "douyinBitRateCount": String(videoDiagnostics.filter { $0.provenance == .douyinBitRatePlayAddr }.count),
+                "douyinPlayAddrH264Count": String(videoDiagnostics.filter { $0.provenance == .douyinRootPlayAddrH264 }.count),
+                "douyinRootPlayCount": String(videoDiagnostics.filter {
+                    [.douyinRootPlayAddr, .douyinRootPlayAddrH264, .douyinRootPlayAddrH265, .douyinRootPlayAddr256]
+                        .contains($0.provenance)
+                }.count),
+                "douyinDownloadAddrCount": String(videoDiagnostics.filter { $0.provenance == .douyinDownloadAddr }.count),
+                "douyinDerivedPlayCount": String(videoDiagnostics.filter { $0.provenance == .douyinDerivedPlay }.count),
+                "douyinCleanCandidates": String(videoDiagnostics.filter { $0.watermarkRisk == .cleanPreferred }.count),
                 "douyinUnknownCandidates": String(videoDiagnostics.filter { $0.watermarkRisk == .unknown }.count),
-                "douyinWatermarkedCandidates": String(videoDiagnostics.filter { $0.watermarkRisk == .watermarked }.count),
+                "douyinWatermarkedCandidates": String(videoDiagnostics.filter { $0.watermarkRisk == .watermarkedKnown }.count),
+                "douyinSelectedProvenance": selectedVideo?.provenance.rawValue ?? "",
+                "douyinSelectedSourceTrust": selectedVideo?.sourceTrust.rawValue ?? "",
+                "douyinSelectedHost": selectedVideo.map { PlatformRouter.normalizedHost($0.url) } ?? "",
+                "douyinSelectedMirrorIndex": selectedVideo.map { String($0.mirrorIndex) } ?? "",
+                "douyinMetadataRevision": selectedVideo.map { String($0.metadataRevision) } ?? "0",
+                "douyinWebKitUsed": "false",
+                "douyinRejectReason": videos.first?.variants.isEmpty == true ? "no_previewable_candidate" : "",
             ],
             debug: MediaDebugInfo(
                 provider: "DouyinProvider",
@@ -173,9 +196,11 @@ struct DouyinMapper {
                     dataSize: ProviderParsing.firstInt(metadata, keys: "data_size", "dataSize", "size") ?? dataSize,
                     isOriginal: original,
                     isKnownWatermarkedSource: watermarked,
+                    sourceTrust: watermarked ? .watermarkedKnown : (original ? .originalStrong : (field == "display_image" ? .displayUnknown : .originalProbable)),
                     provenance: CandidateProvenance.infer(sourceField: field),
+                    platform: .douyin,
                     mirrorIndex: mirror,
-                    selectionVersion: 2
+                    selectionVersion: 3
                 ))
             }
         }
@@ -194,6 +219,12 @@ struct DouyinMapper {
     }
 
     private func liveVideoCandidates(from image: [String: Any], resourceID: String?, referer: URL) -> [VideoVariant] {
+        let isLive = ProviderParsing.firstInt(image, keys: "live_photo_type", "livePhotoType") == 1
+            || ProviderParsing.firstInt(image, keys: "clip_type", "clipType") == 5
+            || image["video"] != nil
+            || image["videoUrl"] != nil
+            || image["video_url"] != nil
+        guard isLive else { return [] }
         var variants: [VideoVariant] = []
         func classified(_ url: URL, field: String) -> VideoVariant {
             let classification = DouyinWatermarkClassifier.classify(field: field, url: url, local: image[field], parent: image)
@@ -201,6 +232,9 @@ struct DouyinMapper {
                 id: "dy-live-\(field)-\(variants.count)", url: url, priority: 40,
                 headers: HTTPClient.defaultHeaders(referer: referer, purpose: .video), sourceField: field,
                 resourceID: resourceID, watermarkRisk: classification.risk,
+                sourceTrust: classification.risk == .watermarkedKnown ? .watermarkedKnown : .originalProbable,
+                provenance: .douyinLiveMotion,
+                platform: .douyin,
                 classifierReason: classification.evidence, status: classification.status,
                 sourceStrategy: sourceStrategy(field: field, url: url)
             )
@@ -218,7 +252,23 @@ struct DouyinMapper {
                 classified(url, field: field)
             }
         }
-        return VideoCandidatePolicy.selectable(ProviderParsing.rankVideoVariants(variants), platform: .douyin)
+        for field in ["videoUrl", "video_url"] where image[field] != nil {
+            variants += ProviderParsing.mediaURLs(in: image[field]).map { url in
+                classified(url, field: field)
+            }
+        }
+        variants = variants.map { candidate in
+            var result = candidate
+            result.provenance = .douyinLiveMotion
+            result.platform = .douyin
+            if result.watermarkRisk == .watermarkedKnown {
+                result.sourceTrust = .watermarkedKnown
+            } else if result.sourceTrust == .displayUnknown {
+                result.sourceTrust = .originalProbable
+            }
+            return result
+        }
+        return VideoCandidatePolicy.previewable(ProviderParsing.rankVideoVariants(variants), platform: .douyin)
     }
 
     func videoAsset(from item: [String: Any], referer: URL) -> VideoAsset? {
@@ -254,15 +304,46 @@ struct DouyinMapper {
                     resourceID: resourceID,
                     progressive: url.pathExtension.lowercased() != "m3u8",
                     watermarkRisk: classification.risk,
+                    sourceTrust: sourceTrust(field: field, url: url, classification: classification),
                     provenance: provenance(field: field, url: url),
+                    platform: .douyin,
                     classifierReason: classification.evidence,
                     status: classification.status,
                     sourceStrategy: sourceStrategy(field: field, url: url),
                     mirrorGroupID: "\(qualityGroup):\(field)",
                     qualityGroupID: qualityGroup,
                     mirrorIndex: mirror,
-                    selectionVersion: 2
+                    selectionVersion: 3
                 ))
+                if let derivedURL = derivedPlayURL(from: url) {
+                    all.append(VideoVariant(
+                        id: "dyv-\(qualityGroup)-\(field)-\(mirror)-derived-play",
+                        url: derivedURL,
+                        quality: ProviderParsing.firstText(metadata, keys: "gear_name", "gearName", "quality_type", "qualityType"),
+                        width: ProviderParsing.firstInt(metadata, keys: "width") ?? ProviderParsing.firstInt(video, keys: "width"),
+                        height: ProviderParsing.firstInt(metadata, keys: "height") ?? ProviderParsing.firstInt(video, keys: "height"),
+                        codec: codec,
+                        bitrate: ProviderParsing.firstInt(metadata, keys: "bit_rate", "bitRate", "bitrate"),
+                        fps: ProviderParsing.firstInt(metadata, keys: "FPS", "fps"),
+                        dataSize: size,
+                        priority: priority + 80,
+                        headers: headers,
+                        sourceField: "video.\(field).derived_play",
+                        resourceID: resourceID,
+                        progressive: derivedURL.pathExtension.lowercased() != "m3u8",
+                        watermarkRisk: .cleanPreferred,
+                        sourceTrust: .originalProbable,
+                        provenance: .douyinDerivedPlay,
+                        platform: .douyin,
+                        classifierReason: ["derived_exact_playwm_path_segment"],
+                        status: "fallback_playback",
+                        sourceStrategy: "derived_play_endpoint",
+                        mirrorGroupID: "\(qualityGroup):\(field)",
+                        qualityGroupID: qualityGroup,
+                        mirrorIndex: mirror,
+                        selectionVersion: 3
+                    ))
+                }
             }
         }
 
@@ -344,7 +425,7 @@ struct DouyinMapper {
             downloadVariants: Array(download.prefix(60)),
             posterCandidates: ProviderParsing.rankImageCandidates(posters),
             resourceID: resourceID,
-            candidateVersion: "douyin-video-formats-v7",
+            candidateVersion: "douyin-video-formats-v8",
             diagnosticVariants: diagnostics
         )
     }
@@ -379,6 +460,31 @@ struct DouyinMapper {
     private func provenance(field: String, url: URL) -> CandidateProvenance {
         if url.path.lowercased().contains("/aweme/v1/play") { return .douyinPlaybackEndpoint }
         return CandidateProvenance.infer(sourceField: field)
+    }
+
+    private func sourceTrust(
+        field: String,
+        url: URL,
+        classification: DouyinWatermarkClassification
+    ) -> SourceTrust {
+        if classification.risk == .watermarkedKnown { return .watermarkedKnown }
+        let provenance = provenance(field: field, url: url)
+        switch provenance {
+        case .douyinBitRatePlayAddr, .douyinRootPlayAddrH264, .douyinRootPlayAddrH265, .douyinRootPlayAddr256:
+            return .originalStrong
+        case .douyinRootPlayAddr, .douyinPlaybackEndpoint, .douyinDerivedPlay:
+            return .originalProbable
+        default:
+            return .displayUnknown
+        }
+    }
+
+    private func derivedPlayURL(from url: URL) -> URL? {
+        var components = URLComponents(url: url, resolvingAgainstBaseURL: false)
+        let segments = components?.percentEncodedPath.split(separator: "/", omittingEmptySubsequences: false) ?? []
+        guard segments.contains("playwm") else { return nil }
+        components?.percentEncodedPath = segments.map { $0 == "playwm" ? "play" : String($0) }.joined(separator: "/")
+        return components?.url
     }
 
     private func previewComesFirst(_ left: VideoVariant, _ right: VideoVariant) -> Bool {
@@ -422,9 +528,9 @@ struct DouyinMapper {
 
     private func watermarkRank(_ risk: WatermarkRisk) -> Int {
         switch risk {
-        case .clean: return 0
+        case .cleanPreferred: return 0
         case .unknown: return 1
-        case .watermarked: return 2
+        case .watermarkedKnown: return 2
         }
     }
 
@@ -462,7 +568,7 @@ enum DouyinWatermarkClassifier {
             watermarked.append("metadata_has_watermark")
         }
         if !watermarked.isEmpty {
-            return .init(risk: .watermarked, status: "explicit_watermarked", evidence: watermarked)
+            return .init(risk: .watermarkedKnown, status: "explicit_watermarked", evidence: watermarked)
         }
         if lowerField.contains("download_addr") || lowerField.contains("downloadaddr") {
             return .init(risk: .unknown, status: "fallback_playback", evidence: ["download_addr_strictly_excluded"])
@@ -472,13 +578,13 @@ enum DouyinWatermarkClassifier {
         let isDirectCDN = PlatformRouter.hostMatches(host, roots: ["douyinvod.com", "idouyinvod.com", "douyincdn.com", "zjcdn.com"])
         let isPlayField = lowerField.contains("play_addr") || lowerField.contains("playaddr")
         if lowerField.hasPrefix("bit_rate[") && isPlayField {
-            return .init(risk: .clean, status: "eligible_playback", evidence: ["bit_rate_play_addr"])
+            return .init(risk: .cleanPreferred, status: "eligible_playback", evidence: ["bit_rate_play_addr"])
         }
         if isPlayField {
-            return .init(risk: .clean, status: "eligible_playback", evidence: [isDirectCDN ? "direct_douyinvod" : "structured_play_addr"])
+            return .init(risk: .cleanPreferred, status: "eligible_playback", evidence: [isDirectCDN ? "direct_douyinvod" : "structured_play_addr"])
         }
         if path.contains("/aweme/v1/play"), query.contains(where: { $0.name.lowercased() == "watermark" && $0.value == "0" }) {
-            return .init(risk: .clean, status: "eligible_playback", evidence: ["playback_endpoint_watermark_0"])
+            return .init(risk: .cleanPreferred, status: "eligible_playback", evidence: ["playback_endpoint_watermark_0"])
         }
         if isDirectCDN {
             return .init(risk: .unknown, status: "fallback_playback", evidence: ["direct_cdn_without_structured_play_provenance"])

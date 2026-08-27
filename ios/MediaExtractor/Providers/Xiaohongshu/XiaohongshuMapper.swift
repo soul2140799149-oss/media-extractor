@@ -1,7 +1,7 @@
 import Foundation
 
 struct XiaohongshuMapper {
-    static let candidateSelectionVersion = 3
+    static let candidateSelectionVersion = 4
     private static let resourceRoots: Set<String> = [
         "notes_pre_post", "note_pre_post_uhdr", "notes_uhdr", "spectrum",
     ]
@@ -36,12 +36,15 @@ struct XiaohongshuMapper {
             return LivePhotoAsset(
                 id: "xhs-live-\(asset.index)",
                 imageIndex: asset.index,
+                platform: .xiaohongshu,
                 resourceID: asset.resourceID,
                 imageCandidates: asset.candidates,
                 videoCandidates: asset.livePhotoVideoCandidates
             )
         }
         let videoVariants = video?.variants ?? []
+        let imageCandidates = images.flatMap(\.candidates)
+        let firstImageCandidate = imageCandidates.first
         return MediaResult(
             platform: .xiaohongshu,
             sourceURL: sourceURL,
@@ -66,6 +69,12 @@ struct XiaohongshuMapper {
                 "xhsTargetNoteMatched": String(page.note != nil),
                 "xhsNoteType": video == nil ? "image" : "video",
                 "xhsImageCount": String(images.count),
+                "xhsImageStrongCount": String(imageCandidates.filter { $0.sourceTrust == .originalStrong }.count),
+                "xhsImageProbableCount": String(imageCandidates.filter { $0.sourceTrust == .originalProbable }.count),
+                "xhsImageDisplayCount": String(imageCandidates.filter { $0.sourceTrust == .displayUnknown }.count),
+                "xhsImageSelectedProvenance": firstImageCandidate?.provenance.rawValue ?? "",
+                "xhsImageSelectedHost": firstImageCandidate.map { PlatformRouter.normalizedHost($0.url) } ?? "",
+                "xhsImageSelectionVersion": String(Self.candidateSelectionVersion),
                 "xhsH264Count": String(videoVariants.filter { $0.codec?.lowercased() == "h264" }.count),
                 "xhsH265Count": String(videoVariants.filter { $0.codec?.lowercased() == "h265" }.count),
                 "xhsAV1Count": String(videoVariants.filter { $0.codec?.lowercased() == "av1" }.count),
@@ -104,12 +113,15 @@ struct XiaohongshuMapper {
                 ImageCandidate(
                     id: "xhs-image-\(index)-\(order)", url: url, priority: 95,
                     headers: headers, sourceField: "imageList.item",
-                    isKnownWatermarkedSource: suspectedDiscovery || isProcessedDisplayURL(url),
-                    provenance: .xhsPreview, mirrorIndex: order,
+                    isKnownWatermarkedSource: hasExplicitWatermarkMarker(url),
+                    watermarkRisk: hasExplicitWatermarkMarker(url) ? .watermarkedKnown : .unknown,
+                    sourceTrust: hasExplicitWatermarkMarker(url) ? .watermarkedKnown : .displayUnknown,
+                    provenance: isProcessedDisplayURL(url) ? .xhsWebpicDisplay : .xhsPreview,
+                    platform: .xiaohongshu, mirrorIndex: order,
                     selectionVersion: Self.candidateSelectionVersion
                 )
             }
-            return candidates.isEmpty ? nil : ImageAsset(
+            return ImageAsset(
                 index: index,
                 candidates: candidates,
                 sourceArray: "note.imageList",
@@ -149,9 +161,11 @@ struct XiaohongshuMapper {
                         fileID: explicitFileID,
                         dataSize: ProviderParsing.firstInt(info, keys: "fileSize", "data_size") ?? ProviderParsing.firstInt(image, keys: "fileSize"),
                         isOriginal: isOriginalScene,
-                        isKnownWatermarkedSource: suspectedDiscovery || upper.contains("H5_DTL")
-                            || (!isOriginalScene && isProcessedDisplayURL(url)),
+                        isKnownWatermarkedSource: hasExplicitWatermarkMarker(url),
+                        watermarkRisk: hasExplicitWatermarkMarker(url) ? .watermarkedKnown : (isOriginalScene ? .cleanPreferred : .unknown),
+                        sourceTrust: hasExplicitWatermarkMarker(url) ? .watermarkedKnown : (isOriginalScene ? .originalStrong : ((upper.contains("DWN") || upper.contains("DLD")) ? .originalProbable : .displayUnknown)),
                         provenance: isOriginalScene ? .xhsInfoOriginal : .xhsPreview,
+                        platform: .xiaohongshu,
                         mirrorIndex: mirror,
                         selectionVersion: Self.candidateSelectionVersion
                     ))
@@ -171,8 +185,11 @@ struct XiaohongshuMapper {
                     resourceID: resourceID,
                     fileID: explicitFileID,
                     dataSize: ProviderParsing.firstInt(image, keys: "fileSize", "data_size"),
-                    isKnownWatermarkedSource: suspectedDiscovery || isProcessedDisplayURL(url),
-                    provenance: field == "urlDefault" ? .xhsURLDefault : .xhsPreview,
+                    isKnownWatermarkedSource: hasExplicitWatermarkMarker(url),
+                    watermarkRisk: hasExplicitWatermarkMarker(url) ? .watermarkedKnown : .unknown,
+                    sourceTrust: hasExplicitWatermarkMarker(url) ? .watermarkedKnown : .displayUnknown,
+                    provenance: field == "urlDefault" ? .xhsURLDefault : (field == "urlPre" ? .xhsURLPre : (isProcessedDisplayURL(url) ? .xhsWebpicDisplay : .xhsPreview)),
+                    platform: .xiaohongshu,
                     mirrorIndex: mirror,
                     selectionVersion: Self.candidateSelectionVersion
                 ))
@@ -199,8 +216,10 @@ struct XiaohongshuMapper {
                     dataSize: original.dataSize,
                     isOriginal: true,
                     isKnownWatermarkedSource: false,
-                    watermarkRisk: .clean,
-                    provenance: .xhsGeneratedOriginal,
+                    watermarkRisk: .cleanPreferred,
+                    sourceTrust: .originalStrong,
+                    provenance: named.name.contains(".ci") ? .xhsGeneratedCI : .xhsGeneratedSNS,
+                    platform: .xiaohongshu,
                     mirrorIndex: offset,
                     selectionVersion: Self.candidateSelectionVersion
                 )
@@ -222,8 +241,10 @@ struct XiaohongshuMapper {
                     resourceID: explicitFileID,
                     fileID: explicitFileID,
                     isOriginal: true,
-                    watermarkRisk: .clean,
-                    provenance: .xhsGeneratedOriginal,
+                    watermarkRisk: .cleanPreferred,
+                    sourceTrust: .originalStrong,
+                    provenance: named.name.contains(".ci") ? .xhsGeneratedCI : .xhsGeneratedSNS,
+                    platform: .xiaohongshu,
                     mirrorIndex: offset,
                     selectionVersion: Self.candidateSelectionVersion
                 )
@@ -233,10 +254,11 @@ struct XiaohongshuMapper {
         var combined = candidates + generated
         for candidateIndex in combined.indices { combined[candidateIndex].resourceID = resourceID }
         combined = ProviderParsing.rankImageCandidates(combined, limit: 20)
-        guard !combined.isEmpty else { return nil }
-
         var live: [VideoVariant] = []
-        let isLive = ProviderParsing.bool(image, keys: "livePhoto") ?? true
+        let typeHint = ProviderParsing.firstText(image, keys: "type", "imageType", "mediaType")?.lowercased() ?? ""
+        let isLive = ProviderParsing.bool(image, keys: "livePhoto", "isLivePhoto", "dynamic", "isDynamic") == true
+            || ProviderParsing.firstInt(image, keys: "livePhotoType", "live_photo_type", "clipType", "clip_type") == 1
+            || typeHint.contains("live") || typeHint.contains("dynamic")
         if isLive, let stream = image["stream"] as? [String: Any], let h264 = stream["h264"] as? [Any] {
             for (entryIndex, rawEntry) in h264.enumerated() {
                 guard let entry = rawEntry as? [String: Any] else { continue }
@@ -252,7 +274,10 @@ struct XiaohongshuMapper {
                             codec: "h264", priority: 30,
                             headers: HTTPClient.defaultHeaders(referer: referer, purpose: .video),
                             sourceField: "stream.h264.\(field)", resourceID: resourceID,
-                            watermarkRisk: xhsWatermarkRisk(url), provenance: .xhsStreamTranscode,
+                            watermarkRisk: xhsWatermarkRisk(url),
+                            sourceTrust: hasExplicitWatermarkMarker(url) ? .watermarkedKnown : .originalProbable,
+                            provenance: .xhsLiveMotion,
+                            platform: .xiaohongshu,
                             mirrorGroupID: "xhs-live-\(index)-\(entryIndex)", mirrorIndex: mirrorIndex,
                             selectionVersion: Self.candidateSelectionVersion
                         )
@@ -296,9 +321,11 @@ struct XiaohongshuMapper {
                 resourceID: resourceID,
                 progressive: true,
                 watermarkRisk: risk,
+                sourceTrust: risk == .watermarkedKnown ? .watermarkedKnown : .originalStrong,
                 provenance: .xhsOriginVideoKey,
-                classifierReason: risk == .watermarked ? ["explicit_watermark_marker"] : ["origin_video_key"],
-                status: risk == .watermarked ? "explicit_watermarked" : "eligible_playback",
+                platform: .xiaohongshu,
+                classifierReason: risk == .watermarkedKnown ? ["explicit_watermark_marker"] : ["origin_video_key"],
+                status: risk == .watermarkedKnown ? "explicit_watermarked" : "eligible_playback",
                 sourceStrategy: "xhs_origin_video_key",
                 mirrorGroupID: "xhs-origin-video-key",
                 mirrorIndex: 0,
@@ -331,16 +358,20 @@ struct XiaohongshuMapper {
                         let commonID = "xhs-video-\(group)-\(entryIndex)-\(field)-\(mirror)"
                         let progressive = !isHLS(url)
                         let sourceField = "video.media.stream.\(group).\(field)"
-                        let provenance: CandidateProvenance = group == "origin" ? .xhsStreamOrigin : .xhsStreamTranscode
+                        let provenance: CandidateProvenance = group == "origin"
+                            ? .xhsStreamOrigin
+                            : (field == "backupUrls" ? .xhsStreamBackup : .xhsStreamMaster)
                         let risk = xhsWatermarkRisk(url)
                         let common = VideoVariant(
                             id: commonID, url: url, quality: quality, width: width, height: height,
                             codec: codec, bitrate: bitrate, fps: fps, dataSize: dataSize,
                             priority: previewPriority, headers: videoHeaders, sourceField: sourceField,
                             resourceID: resourceID, progressive: progressive, watermarkRisk: risk,
+                            sourceTrust: risk == .watermarkedKnown ? .watermarkedKnown : .originalStrong,
                             provenance: provenance,
-                            classifierReason: risk == .watermarked ? ["explicit_watermark_marker"] : [group == "origin" ? "stream_origin" : "stream_transcode"],
-                            status: risk == .watermarked ? "explicit_watermarked" : "eligible_playback",
+                            platform: .xiaohongshu,
+                            classifierReason: risk == .watermarkedKnown ? ["explicit_watermark_marker"] : [group == "origin" ? "stream_origin" : "stream_transcode"],
+                            status: risk == .watermarkedKnown ? "explicit_watermarked" : "eligible_playback",
                             sourceStrategy: group == "origin" ? "xhs_stream_origin" : "xhs_stream_transcode",
                             mirrorGroupID: "xhs-stream-\(group)-\(entryIndex)",
                             qualityGroupID: "xhs-stream-\(group)-\(entryIndex)",
@@ -396,7 +427,7 @@ struct XiaohongshuMapper {
             downloadVariants: download,
             posterCandidates: ProviderParsing.rankImageCandidates(posters),
             resourceID: resourceID,
-            candidateVersion: "xiaohongshu-video-v3",
+            candidateVersion: "xiaohongshu-video-v4",
             diagnosticVariants: ProviderParsing.rankVideoVariants(preview + download, limit: 48)
         )
     }
@@ -439,15 +470,17 @@ struct XiaohongshuMapper {
     private func tokenCandidates(_ token: String) -> [(name: String, url: URL)] {
         guard safeToken(token) else { return [] }
         return [
+            ("token.ci-png", URL(string: "https://ci.xiaohongshu.com/\(token)?imageView2/format/png")!),
+            ("token.ci-jpeg", URL(string: "https://ci.xiaohongshu.com/\(token)?imageView2/format/jpeg")!),
+            ("token.ci-original", URL(string: "https://ci.xiaohongshu.com/\(token)")!),
             ("token.sns-img-bd", URL(string: "https://sns-img-bd.xhscdn.com/\(token)")!),
             ("token.sns-img-hw", URL(string: "https://sns-img-hw.xhscdn.com/\(token)")!),
             ("token.sns-img-qc", URL(string: "https://sns-img-qc.xhscdn.com/\(token)")!),
+            ("token.sns-img-al", URL(string: "https://sns-img-al.xhscdn.com/\(token)")!),
             ("token.sns-img-bd-jpg", URL(string: "https://sns-img-bd.xhscdn.com/\(token)?imageView2/2/w/0/format/jpg")!),
             ("token.sns-img-hw-jpg", URL(string: "https://sns-img-hw.xhscdn.com/\(token)?imageView2/2/w/0/format/jpg")!),
             ("token.sns-img-qc-jpg", URL(string: "https://sns-img-qc.xhscdn.com/\(token)?imageView2/2/w/0/format/jpg")!),
-            ("token.ci-original", URL(string: "https://ci.xiaohongshu.com/\(token)")!),
-            ("token.ci-png", URL(string: "https://ci.xiaohongshu.com/\(token)?imageView2/format/png")!),
-            ("token.ci-jpeg", URL(string: "https://ci.xiaohongshu.com/\(token)?imageView2/format/jpeg")!),
+            ("token.sns-img-al-jpg", URL(string: "https://sns-img-al.xhscdn.com/\(token)?imageView2/2/w/0/format/jpg")!),
             ("token.ci-heic", URL(string: "https://ci.xiaohongshu.com/\(token)?imageView2/format/heic")!),
         ]
     }
@@ -467,9 +500,13 @@ struct XiaohongshuMapper {
     }
 
     private func xhsWatermarkRisk(_ url: URL) -> WatermarkRisk {
+        hasExplicitWatermarkMarker(url) ? .watermarkedKnown : .cleanPreferred
+    }
+
+    private func hasExplicitWatermarkMarker(_ url: URL) -> Bool {
         let value = url.absoluteString.lowercased()
         let markers = ["watermark=1", "playwm", "/watermark/", "/mps/logo/", "owner_watermark"]
-        return markers.contains(where: value.contains) ? .watermarked : .clean
+        return markers.contains(where: value.contains)
     }
 
     private func streamEntries(_ value: Any?, maximumDepth: Int = 5, maximumNodes: Int = 200) -> [[String: Any]] {

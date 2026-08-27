@@ -85,12 +85,16 @@ private actor RefreshCounter {
         id: "stale",
         url: URL(string: "https://v3.douyinvod.com/stale?token=old")!,
         sourceField: "video.play_addr",
+        watermarkRisk: .cleanPreferred,
+        sourceTrust: .originalProbable,
         sourceStrategy: "direct_cdn"
     )
     let fresh = VideoVariant(
         id: "fresh",
         url: URL(string: "https://v6.douyinvod.com/fresh?token=new")!,
         sourceField: "video.play_addr_h264",
+        watermarkRisk: .cleanPreferred,
+        sourceTrust: .originalStrong,
         sourceStrategy: "direct_cdn"
     )
     let transport = DownloadSequenceTransport(statuses: [403, 200])
@@ -132,15 +136,15 @@ private actor RefreshCounter {
 @Test func staleCleanCandidateRefreshesToCleanWithoutRequestingWatermarkedFallback() async throws {
     let staleClean = VideoVariant(
         id: "clean-a", url: URL(string: "https://v3.douyinvod.com/clean-a")!,
-        sourceField: "video.bit_rate[0].play_addr", watermarkRisk: .clean
+        sourceField: "video.bit_rate[0].play_addr", watermarkRisk: .cleanPreferred, sourceTrust: .originalStrong
     )
     let watermarked = VideoVariant(
         id: "watermarked-b", url: URL(string: "https://v6.douyinvod.com/mps/logo/b")!,
-        sourceField: "video.download_addr", watermarkRisk: .watermarked
+        sourceField: "video.download_addr", watermarkRisk: .watermarkedKnown, sourceTrust: .watermarkedKnown
     )
     let freshClean = VideoVariant(
         id: "clean-c", url: URL(string: "https://v9.douyinvod.com/clean-c")!,
-        sourceField: "video.bit_rate[0].play_addr", watermarkRisk: .clean
+        sourceField: "video.bit_rate[0].play_addr", watermarkRisk: .cleanPreferred, sourceTrust: .originalStrong
     )
     let transport = DownloadSequenceTransport(statuses: [403, 200])
     let client = HTTPClient(transport: transport, retryPolicy: .init(maximumAttempts: 1, baseDelay: 0))
@@ -158,7 +162,7 @@ private actor RefreshCounter {
 @Test func onlyWatermarkedCandidateFailsBeforeNetworkRequest() async {
     let watermarked = VideoVariant(
         id: "watermarked", url: URL(string: "https://v6.douyinvod.com/mps/logo/b")!,
-        sourceField: "video.download_addr", watermarkRisk: .watermarked
+        sourceField: "video.download_addr", watermarkRisk: .watermarkedKnown, sourceTrust: .watermarkedKnown
     )
     let transport = DownloadSequenceTransport(statuses: [])
     let client = HTTPClient(transport: transport, retryPolicy: .init(maximumAttempts: 1, baseDelay: 0))
@@ -171,11 +175,11 @@ private actor RefreshCounter {
 @Test func previewAndSavePolicyKeepsSelectedCleanSourceAndDropsKnownWatermarked() {
     let selected = VideoVariant(
         id: "selected", url: URL(string: "https://v3.douyinvod.com/selected")!,
-        sourceField: "video.bit_rate[0].play_addr", watermarkRisk: .clean
+        sourceField: "video.bit_rate[0].play_addr", watermarkRisk: .cleanPreferred, sourceTrust: .originalStrong
     )
     let watermarked = VideoVariant(
         id: "watermarked", url: URL(string: "https://v6.douyinvod.com/mps/logo/b")!,
-        sourceField: "video.download_addr", watermarkRisk: .watermarked
+        sourceField: "video.download_addr", watermarkRisk: .watermarkedKnown, sourceTrust: .watermarkedKnown
     )
     let candidates = VideoCandidatePolicy.preferredForSave(
         selectedPreview: selected,
@@ -185,37 +189,40 @@ private actor RefreshCounter {
     #expect(candidates.map(\.id) == ["selected"])
 }
 
-@Test func strictDouyinPolicyDropsUnmarkedDownloadAddr() {
+@Test func strictDouyinSavePolicyDropsUnmarkedDownloadAddr() {
     let candidate = VideoVariant(
         id: "download", url: URL(string: "https://v3.douyinvod.com/download?token=opaque")!,
         sourceField: "video.download_addr", watermarkRisk: .unknown,
         provenance: .douyinDownloadAddr
     )
-    #expect(VideoCandidatePolicy.selectable([candidate], platform: .douyin).isEmpty)
+    #expect(VideoCandidatePolicy.saveable([candidate], platform: .douyin).isEmpty)
+    #expect(VideoCandidatePolicy.previewable([candidate], platform: .douyin).map(\.id) == ["download"])
 }
 
 @Test func strictXHSImagePolicyKeepsOriginalAndGeneratedOnly() {
     let generated = ImageCandidate(
         id: "generated", url: URL(string: "https://sns-img-bd.xhscdn.com/notes_pre_post/a")!,
         sourceField: "token.sns-img-bd", isOriginal: true,
-        provenance: .xhsGeneratedOriginal
+        sourceTrust: .originalStrong,
+        provenance: .xhsGeneratedSNS
     )
     let display = ImageCandidate(
         id: "display", url: URL(string: "https://sns-webpic-qc.xhscdn.com/notes_pre_post/a!preview")!,
         sourceField: "urlDefault", provenance: .xhsURLDefault
     )
-    #expect(ImageCandidatePolicy.selectable([generated, display], platform: .xiaohongshu).map(\.id) == ["generated"])
+    #expect(ImageCandidatePolicy.saveable([generated, display], platform: .xiaohongshu).map(\.id) == ["generated"])
+    #expect(ImageCandidatePolicy.previewable([generated, display], platform: .xiaohongshu).map(\.id) == ["generated", "display"])
 }
 
 @Test func XHSVideoMaster403FallsBackToBackupMirror() async throws {
     let master = VideoVariant(
         id: "master", url: URL(string: "https://sns-video-bd.xhscdn.com/master.mp4")!,
-        sourceField: "video.media.stream.origin.masterUrl", watermarkRisk: .clean,
+        sourceField: "video.media.stream.origin.masterUrl", watermarkRisk: .cleanPreferred, sourceTrust: .originalStrong,
         provenance: .xhsStreamOrigin, mirrorGroupID: "origin-0", mirrorIndex: 0
     )
     let backup = VideoVariant(
         id: "backup", url: URL(string: "https://sns-video-hw.xhscdn.com/backup.mp4")!,
-        sourceField: "video.media.stream.origin.backupUrls", watermarkRisk: .clean,
+        sourceField: "video.media.stream.origin.backupUrls", watermarkRisk: .cleanPreferred, sourceTrust: .originalStrong,
         provenance: .xhsStreamOrigin, mirrorGroupID: "origin-0", mirrorIndex: 1
     )
     let transport = DownloadSequenceTransport(statuses: [403, 200])

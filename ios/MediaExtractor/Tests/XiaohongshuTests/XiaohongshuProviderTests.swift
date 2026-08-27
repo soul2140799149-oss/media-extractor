@@ -143,19 +143,21 @@ func extractsSupportedNoteIDPaths(value: String) {
             "urlDefault": "http://sns-webpic-qc.xhscdn.com/notes_pre_post/default!webp",
             "urlPre": "https://sns-webpic-qc.xhscdn.com/notes_pre_post/pre!webp",
             "url": "https://sns-webpic-qc.xhscdn.com/notes_pre_post/plain!webp",
+            "livePhoto": true,
             "stream": ["h264": [["masterUrl": "https://sns-video-bd.xhscdn.com/live.mp4"]]],
         ]],
     ]
     let result = try xhsFixtureResult(try xhsHTML(["note": note]), finalURL: URL(string: "https://www.xiaohongshu.com/explore/wanted")!)
     let fields = result.images[0].candidates.map(\.sourceField)
-    #expect(fields.first == "token.sns-img-bd")
+    #expect(fields.first == "token.ci-png")
     #expect(Set(fields).isSuperset(of: ["infoList.WB_PRV", "urlDefault", "urlPre", "url", "token.sns-img-bd", "token.ci-jpeg"]))
-    #expect(Array(fields.prefix(10)) == [
-        "token.sns-img-bd", "token.sns-img-hw", "token.sns-img-qc",
-        "token.sns-img-bd-jpg", "token.sns-img-hw-jpg", "token.sns-img-qc-jpg",
-        "token.ci-original", "token.ci-png", "token.ci-jpeg", "token.ci-heic",
+    #expect(Array(fields.prefix(12)) == [
+        "token.ci-png", "token.ci-jpeg", "token.ci-original",
+        "token.sns-img-bd", "token.sns-img-hw", "token.sns-img-qc", "token.sns-img-al",
+        "token.sns-img-bd-jpg", "token.sns-img-hw-jpg", "token.sns-img-qc-jpg", "token.sns-img-al-jpg",
+        "token.ci-heic",
     ])
-    #expect(result.images[0].candidateVersion == "3")
+    #expect(result.images[0].candidateVersion == "4")
     #expect(result.images[0].livePhotoVideoCandidates.count == 1)
     #expect(result.livePhotos.count == 1)
 }
@@ -179,9 +181,10 @@ func extractsSupportedNoteIDPaths(value: String) {
         index: 0,
         referer: URL(string: "https://www.xiaohongshu.com/explore/1")!
     )
-    #expect(asset?.candidates.first?.sourceField == "token.sns-img-bd")
-    #expect(asset?.candidates.firstIndex(where: { $0.sourceField == "infoList.WB_DFT" }) ?? -1 >= 10)
-    #expect(asset?.candidates.last?.isKnownWatermarkedSource == true)
+    #expect(asset?.candidates.first?.sourceField == "token.ci-png")
+    #expect(asset?.candidates.firstIndex(where: { $0.sourceField == "infoList.WB_DFT" }) ?? -1 >= 12)
+    #expect(asset?.candidates.last?.sourceTrust == .displayUnknown)
+    #expect(asset?.candidates.last?.isKnownWatermarkedSource == false)
 }
 
 @Test func explicitOriginalSceneWithTemplateRemainsStrictlySelectable() throws {
@@ -196,7 +199,7 @@ func extractsSupportedNoteIDPaths(value: String) {
         index: 0,
         referer: URL(string: "https://www.xiaohongshu.com/explore/1")!
     ))
-    let strict = ImageCandidatePolicy.selectable(asset.candidates, platform: .xiaohongshu)
+    let strict = ImageCandidatePolicy.saveable(asset.candidates, platform: .xiaohongshu)
     #expect(strict.contains { $0.provenance == .xhsInfoOriginal })
 }
 
@@ -210,7 +213,7 @@ func extractsSupportedNoteIDPaths(value: String) {
         referer: URL(string: "https://www.xiaohongshu.com/explore/1")!
     ))
     let recorder = XHSAttemptRecorder()
-    let strictCandidates = ImageCandidatePolicy.selectable(asset.candidates, platform: .xiaohongshu)
+    let strictCandidates = ImageCandidatePolicy.saveable(asset.candidates, platform: .xiaohongshu)
     await #expect(throws: MediaError.self) {
         _ = try await MediaCandidateResolver().resolve(strictCandidates) { candidate, _ in
             await recorder.append(candidate.sourceField)
@@ -219,9 +222,10 @@ func extractsSupportedNoteIDPaths(value: String) {
     }
     let attempted = await recorder.sources
     #expect(attempted == [
-        "token.sns-img-bd", "token.sns-img-hw", "token.sns-img-qc",
-        "token.sns-img-bd-jpg", "token.sns-img-hw-jpg", "token.sns-img-qc-jpg",
-        "token.ci-original", "token.ci-png", "token.ci-jpeg", "token.ci-heic",
+        "token.ci-png", "token.ci-jpeg", "token.ci-original",
+        "token.sns-img-bd", "token.sns-img-hw", "token.sns-img-qc", "token.sns-img-al",
+        "token.sns-img-bd-jpg", "token.sns-img-hw-jpg", "token.sns-img-qc-jpg", "token.sns-img-al-jpg",
+        "token.ci-heic",
     ])
     #expect(!attempted.contains("infoList.WB_DFT"))
 }

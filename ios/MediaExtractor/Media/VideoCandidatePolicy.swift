@@ -1,17 +1,27 @@
 import Foundation
 
 public enum VideoCandidatePolicy {
-    public static func selectable(_ variants: [VideoVariant], platform: Platform) -> [VideoVariant] {
+    public static func previewable(_ variants: [VideoVariant], platform: Platform) -> [VideoVariant] {
         variants.filter { candidate in
-            guard candidate.watermarkRisk != .watermarked else { return false }
-            if platform == .douyin {
-                let provenance = candidate.provenance == .unknown
-                    ? CandidateProvenance.infer(sourceField: candidate.sourceField)
-                    : candidate.provenance
-                return provenance != .douyinDownloadAddr
-            }
-            return true
+            candidate.watermarkRisk != .watermarkedKnown
+                && candidate.sourceTrust != .watermarkedKnown
         }
+    }
+
+    public static func saveable(_ variants: [VideoVariant], platform: Platform) -> [VideoVariant] {
+        previewable(variants, platform: platform).filter { candidate in
+            let provenance = effectiveProvenance(candidate)
+            guard provenance != .douyinDownloadAddr,
+                  provenance != .xhsOGVideo,
+                  provenance != .xhsMetaVideo,
+                  provenance != .douyinWebKitVideoElement
+            else { return false }
+            return candidate.sourceTrust == .originalStrong || candidate.sourceTrust == .originalProbable
+        }
+    }
+
+    public static func selectable(_ variants: [VideoVariant], platform: Platform) -> [VideoVariant] {
+        previewable(variants, platform: platform)
     }
 
     public static func preferredForSave(
@@ -25,19 +35,32 @@ public enum VideoCandidatePolicy {
             guard seen.insert(candidate.url.absoluteString).inserted else { continue }
             result.append(candidate)
         }
-        return selectable(result, platform: platform)
+        return saveable(result, platform: platform)
+    }
+
+    private static func effectiveProvenance(_ candidate: VideoVariant) -> CandidateProvenance {
+        candidate.provenance == .unknown
+            ? CandidateProvenance.infer(sourceField: candidate.sourceField)
+            : candidate.provenance
     }
 }
 
 public enum ImageCandidatePolicy {
-    public static func selectable(_ candidates: [ImageCandidate], platform: Platform) -> [ImageCandidate] {
+    public static func previewable(_ candidates: [ImageCandidate], platform: Platform) -> [ImageCandidate] {
         candidates.filter { candidate in
-            guard candidate.watermarkRisk != .watermarked, !candidate.isKnownWatermarkedSource else { return false }
-            guard platform == .xiaohongshu else { return true }
-            let provenance = candidate.provenance == .unknown
-                ? CandidateProvenance.infer(sourceField: candidate.sourceField)
-                : candidate.provenance
-            return provenance == .xhsInfoOriginal || provenance == .xhsGeneratedOriginal
+            candidate.watermarkRisk != .watermarkedKnown
+                && candidate.sourceTrust != .watermarkedKnown
+                && !candidate.isKnownWatermarkedSource
         }
+    }
+
+    public static func saveable(_ candidates: [ImageCandidate], platform: Platform) -> [ImageCandidate] {
+        previewable(candidates, platform: platform).filter {
+            $0.sourceTrust == .originalStrong || $0.sourceTrust == .originalProbable
+        }
+    }
+
+    public static func selectable(_ candidates: [ImageCandidate], platform: Platform) -> [ImageCandidate] {
+        previewable(candidates, platform: platform)
     }
 }

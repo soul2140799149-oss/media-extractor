@@ -43,6 +43,25 @@ public actor PhotoLibrarySaver: PhotoLibrarySaving {
         }
     }
 
+    public func saveLivePhoto(_ resources: PairedLivePhotoResources) async throws -> String? {
+        try await requireAuthorization()
+        guard FileManager.default.fileExists(atPath: resources.pairedPhotoURL.path),
+              FileManager.default.fileExists(atPath: resources.pairedVideoURL.path)
+        else { throw MediaError.livePhotoPairMissing }
+        let identifier = PhotoIdentifierBox()
+        try await performChanges {
+            let request = PHAssetCreationRequest.forAsset()
+            let photoOptions = PHAssetResourceCreationOptions()
+            photoOptions.originalFilename = "MediaExtractor-Live.jpg"
+            let videoOptions = PHAssetResourceCreationOptions()
+            videoOptions.originalFilename = "MediaExtractor-Live.mov"
+            request.addResource(with: .photo, fileURL: resources.pairedPhotoURL, options: photoOptions)
+            request.addResource(with: .pairedVideo, fileURL: resources.pairedVideoURL, options: videoOptions)
+            identifier.value = request.placeholderForCreatedAsset?.localIdentifier
+        }
+        return identifier.value
+    }
+
     private func requireAuthorization() async throws {
         let state = await requestAddOnlyAuthorization()
         guard state == .authorized || state == .limited else {
@@ -88,4 +107,8 @@ public actor PhotoLibrarySaver: PhotoLibrarySaving {
         }
         return "MediaExtractor-\(index + 1).\(extensionName)"
     }
+}
+
+private final class PhotoIdentifierBox: @unchecked Sendable {
+    var value: String?
 }

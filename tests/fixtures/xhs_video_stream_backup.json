@@ -1,0 +1,23 @@
+{
+  "note": {
+    "video": {
+      "media": {
+        "stream": {
+          "h264": [
+            {
+              "masterUrl": "https://sns-video-bd.xhscdn.com/master.mp4",
+              "backupUrls": [
+                "https://sns-video-hw.xhscdn.com/backup-1.mp4",
+                "https://sns-video-qc.xhscdn.com/backup-2.mp4"
+              ]
+            }
+          ]
+        }
+      }
+    }
+  },
+  "expected": {
+    "mirrorCount": 3,
+    "mirrorIndexes": [0, 1, 2]
+  }
+}

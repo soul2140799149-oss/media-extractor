@@ -1,0 +1,22 @@
+{
+  "note": {
+    "imageList": [
+      {
+        "livePhoto": true,
+        "urlDefault": "https://sns-webpic-qc.xhscdn.com/notes_pre_post/live!webp",
+        "stream": {
+          "h264": [
+            {
+              "masterUrl": "https://sns-video-bd.xhscdn.com/live.mp4"
+            }
+          ]
+        }
+      }
+    ]
+  },
+  "expected": {
+    "logicalAssetCount": 1,
+    "livePhotoCount": 1,
+    "motionProvenance": "xhsLiveMotion"
+  }
+}

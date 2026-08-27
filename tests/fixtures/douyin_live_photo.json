@@ -1,0 +1,26 @@
+{
+  "item": {
+    "images": [
+      {
+        "live_photo_type": 1,
+        "clip_type": 5,
+        "url_list": [
+          "https://p3.douyinpic.com/static-live"
+        ],
+        "video": {
+          "play_addr": {
+            "url_list": [
+              "https://v3.douyinvod.com/live-motion-a",
+              "https://v6.douyinvod.com/live-motion-b"
+            ]
+          }
+        }
+      }
+    ]
+  },
+  "expected": {
+    "logicalAssetCount": 1,
+    "motionMirrorCount": 2,
+    "provenance": "douyinLiveMotion"
+  }
+}

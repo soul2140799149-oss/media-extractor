@@ -149,13 +149,14 @@ private func normalize(_ result: MediaResult) -> ParityRecord {
     #expect(direct.map(\.mirrorIndex) == [0, 1])
     #expect(mirrorAsset.downloadVariants.first?.provenance == .douyinBitRatePlayAddr)
     #expect(mirrorAsset.downloadVariants.last?.provenance == .douyinPlaybackEndpoint)
-    #expect(direct.allSatisfy { $0.watermarkRisk == .clean } == true)
+    #expect(direct.allSatisfy { $0.watermarkRisk == .cleanPreferred } == true)
 
     let downloadFixture = try loadJSONFixture("douyin_video_download_addr_watermark.json")
     let downloadItem = try #require(downloadFixture["item"] as? [String: Any])
     let downloadAsset = try #require(DouyinMapper().videoAsset(from: downloadItem, referer: referer))
-    #expect(Set(downloadAsset.diagnosticVariants.map(\.watermarkRisk)) == Set([.unknown, .watermarked]))
-    #expect(downloadAsset.variants.isEmpty)
+    #expect(Set(downloadAsset.diagnosticVariants.map(\.watermarkRisk)) == Set([.unknown, .watermarkedKnown]))
+    #expect(downloadAsset.variants.count == 1)
+    #expect(VideoCandidatePolicy.saveable(downloadAsset.downloadVariants, platform: .douyin).isEmpty)
 
     let octetFixture = try loadJSONFixture("douyin_video_octet_ftyp.json")
     let prefixHex = try #require(octetFixture["prefixHex"] as? String)
@@ -164,6 +165,23 @@ private func normalize(_ result: MediaResult) -> ParityRecord {
     defer { try? FileManager.default.removeItem(at: file) }
     try prefix.write(to: file)
     try MediaValidator().validateVideoFile(file, contentType: octetFixture["contentType"] as? String)
+
+    let cleanFixture = try loadJSONFixture("douyin_video_bit_rate_clean.json")
+    let cleanItem = try #require(cleanFixture["item"] as? [String: Any])
+    let cleanAsset = try #require(DouyinMapper().videoAsset(from: cleanItem, referer: referer))
+    #expect(cleanAsset.variants.first?.sourceTrust == .originalStrong)
+    #expect(cleanAsset.variants.first?.watermarkRisk == .cleanPreferred)
+
+    let playWMFixture = try loadJSONFixture("douyin_video_playwm.json")
+    let playWMItem = try #require(playWMFixture["item"] as? [String: Any])
+    let playWMAsset = try #require(DouyinMapper().videoAsset(from: playWMItem, referer: referer))
+    #expect(playWMAsset.variants.first?.provenance == .douyinDerivedPlay)
+
+    let liveFixture = try loadJSONFixture("douyin_live_photo.json")
+    let liveItem = try #require(liveFixture["item"] as? [String: Any])
+    let liveImages = DouyinMapper().imageAssets(from: liveItem, referer: referer)
+    #expect(liveImages.count == 1)
+    #expect(liveImages[0].livePhotoVideoCandidates.count == 2)
 }
 
 @Test func sharedXHSCandidateFixturesMatchStrictNativeRules() throws {
@@ -173,8 +191,8 @@ private func normalize(_ result: MediaResult) -> ParityRecord {
     let displayFixture = try loadJSONFixture("xhs_note_display_url_default.json")
     let displayNote = try #require(displayFixture["note"] as? [String: Any])
     let displayAsset = try #require(mapper.imageAssets(from: displayNote, suspectedDiscovery: false, referer: referer).first)
-    let strictImages = ImageCandidatePolicy.selectable(displayAsset.candidates, platform: .xiaohongshu)
-    #expect(strictImages.first?.provenance == .xhsGeneratedOriginal)
+    let strictImages = ImageCandidatePolicy.saveable(displayAsset.candidates, platform: .xiaohongshu)
+    #expect(strictImages.first.map { [.xhsGeneratedCI, .xhsGeneratedSNS].contains($0.provenance) } == true)
     #expect(strictImages.allSatisfy { $0.provenance != .xhsURLDefault && $0.provenance != .xhsPreview } == true)
 
     for fixtureName in ["xhs_note_notes_pre_post.json", "xhs_note_spectrum.json"] {
@@ -201,4 +219,21 @@ private func normalize(_ result: MediaResult) -> ParityRecord {
     let state = try #require(multiFixture["state"])
     let matched = XiaohongshuHTMLParser().findNote(in: state, targetNoteID: "wanted")
     #expect(matched.note?["title"] as? String == "target")
+
+    let octetImageFixture = try loadJSONFixture("xhs_image_octet_stream_metadata.json")
+    let imageBase64 = try #require(octetImageFixture["base64"] as? String)
+    let imageData = try #require(Data(base64Encoded: imageBase64))
+    try MediaValidator().validateImage(data: imageData, contentType: octetImageFixture["contentType"] as? String)
+
+    let liveFixture = try loadJSONFixture("xhs_live_photo.json")
+    let liveNote = try #require(liveFixture["note"] as? [String: Any])
+    let liveImages = mapper.imageAssets(from: liveNote, suspectedDiscovery: false, referer: referer)
+    #expect(liveImages.count == 1)
+    #expect(liveImages[0].livePhotoVideoCandidates.first?.provenance == .xhsLiveMotion)
+
+    let partialFixture = try loadJSONFixture("xhs_multi_image_partial_failure.json")
+    let partialNote = try #require(partialFixture["note"] as? [String: Any])
+    let partialImages = mapper.imageAssets(from: partialNote, suspectedDiscovery: false, referer: referer)
+    #expect(partialImages.count == 3)
+    #expect(partialImages[1].candidates.isEmpty)
 }

@@ -4,6 +4,8 @@ struct HomeView: View {
     @StateObject private var model: ExtractorViewModel
     @State private var showsSettings = false
     @AppStorage("showDebugInfo") private var showsDebugInfo = false
+    @AppStorage("autoClipboardRead") private var autoClipboardRead = true
+    @Environment(\.scenePhase) private var scenePhase
     @FocusState private var inputIsFocused: Bool
 
     init(environment: AppEnvironment) {
@@ -45,6 +47,7 @@ struct HomeView: View {
                 SettingsView(
                     model: model,
                     showsDebugInfo: $showsDebugInfo,
+                    autoClipboardRead: $autoClipboardRead,
                     appVersion: appVersion
                 )
             }
@@ -55,6 +58,10 @@ struct HomeView: View {
                     }
                 }
             }
+        }
+        .onAppear { model.checkClipboard(autoEnabled: autoClipboardRead) }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active { model.checkClipboard(autoEnabled: autoClipboardRead) }
         }
     }
 
@@ -137,13 +144,9 @@ struct HomeView: View {
                     .font(.caption)
                     .foregroundStyle(AppTheme.secondaryText)
                 Spacer()
-                Button {
-                    model.paste()
+                SystemPasteButton { text in
+                    model.applyExplicitPaste(text)
                     inputIsFocused = false
-                } label: {
-                    Label("粘贴", systemImage: "doc.on.clipboard")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(AppTheme.brandGreen)
                 }
             }
 

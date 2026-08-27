@@ -16,7 +16,11 @@ public struct ImageCandidate: Codable, Equatable, Identifiable, Sendable {
     public var isOriginal: Bool
     public var isKnownWatermarkedSource: Bool
     public var watermarkRisk: WatermarkRisk
+    public var sourceTrust: SourceTrust
     public var provenance: CandidateProvenance
+    public var platform: Platform?
+    public var mediaKind: MediaCandidateKind
+    public var parserSource: String
     public var mirrorIndex: Int
     public var metadataRevision: Int
     public var selectionVersion: Int
@@ -37,7 +41,11 @@ public struct ImageCandidate: Codable, Equatable, Identifiable, Sendable {
         isOriginal: Bool = false,
         isKnownWatermarkedSource: Bool = false,
         watermarkRisk: WatermarkRisk? = nil,
+        sourceTrust: SourceTrust? = nil,
         provenance: CandidateProvenance? = nil,
+        platform: Platform? = nil,
+        mediaKind: MediaCandidateKind = .image,
+        parserSource: String = "structured_state",
         mirrorIndex: Int = 0,
         metadataRevision: Int = 0,
         selectionVersion: Int = 1
@@ -56,8 +64,12 @@ public struct ImageCandidate: Codable, Equatable, Identifiable, Sendable {
         self.dataSize = dataSize
         self.isOriginal = isOriginal
         self.isKnownWatermarkedSource = isKnownWatermarkedSource
-        self.watermarkRisk = watermarkRisk ?? (isKnownWatermarkedSource ? .watermarked : (isOriginal ? .clean : .unknown))
+        self.watermarkRisk = watermarkRisk ?? (isKnownWatermarkedSource ? .watermarkedKnown : (isOriginal ? .cleanPreferred : .unknown))
+        self.sourceTrust = sourceTrust ?? (isKnownWatermarkedSource ? .watermarkedKnown : (isOriginal ? .originalStrong : .displayUnknown))
         self.provenance = provenance ?? CandidateProvenance.infer(sourceField: sourceField)
+        self.platform = platform
+        self.mediaKind = mediaKind
+        self.parserSource = parserSource
         self.mirrorIndex = mirrorIndex
         self.metadataRevision = metadataRevision
         self.selectionVersion = selectionVersion

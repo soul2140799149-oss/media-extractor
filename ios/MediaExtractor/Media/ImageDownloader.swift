@@ -1,6 +1,10 @@
 import Foundation
 
 public actor ImageDownloader {
+    public enum Purpose: Sendable {
+        case preview
+        case save
+    }
     private let client: HTTPClient
     private let resolver: MediaCandidateResolver
     private let validator: MediaValidator
@@ -18,12 +22,15 @@ public actor ImageDownloader {
     public func download(
         candidates: [ImageCandidate],
         platform: Platform,
+        purpose: Purpose = .preview,
         requestID: String? = nil,
         maximumBytes: Int = 100 * 1024 * 1024
     ) async throws -> CandidateResolution<DownloadedImage, ImageCandidate> {
         let recorder = ParseTraceRecorder(requestID: requestID ?? UUID().uuidString)
         let traceID = recorder.requestID
-        let selectable = ImageCandidatePolicy.selectable(candidates, platform: platform)
+        let selectable = purpose == .preview
+            ? ImageCandidatePolicy.previewable(candidates, platform: platform)
+            : ImageCandidatePolicy.saveable(candidates, platform: platform)
         guard !selectable.isEmpty else { throw MediaError.noVerifiedCleanCandidate }
         var resolution = try await resolver.resolve(selectable) { candidate, index in
             let response = try await self.client.send(

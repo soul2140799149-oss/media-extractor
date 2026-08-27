@@ -1,0 +1,18 @@
+{
+  "note": {
+    "imageList": [
+      {
+        "urlDefault": "https://sns-webpic-qc.xhscdn.com/notes_pre_post/one!webp"
+      },
+      {},
+      {
+        "urlDefault": "https://sns-webpic-qc.xhscdn.com/notes_pre_post/three!webp"
+      }
+    ]
+  },
+  "expected": {
+    "logicalAssetCount": 3,
+    "emptyCandidateIndex": 1,
+    "resolvedAssetIndexes": [0, 2]
+  }
+}

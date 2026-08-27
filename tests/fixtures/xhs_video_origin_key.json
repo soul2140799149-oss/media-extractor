@@ -1,0 +1,21 @@
+{
+  "note": {
+    "video": {
+      "consumer": {
+        "originVideoKey": "legacy/path/original.mp4"
+      },
+      "media": {
+        "stream": {
+          "h264": [
+            {
+              "masterUrl": "https://sns-video-qc.xhscdn.com/transcode.mp4"
+            }
+          ]
+        }
+      }
+    }
+  },
+  "expected": {
+    "firstProvenance": "xhsOriginVideoKey"
+  }
+}

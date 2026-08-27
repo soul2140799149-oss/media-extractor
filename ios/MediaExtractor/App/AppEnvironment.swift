@@ -8,6 +8,7 @@ public final class AppEnvironment: ObservableObject {
     public let imageDownloader: ImageDownloader
     public let videoDownloader: VideoDownloader
     public let photoSaver: PhotoLibrarySaver
+    public let livePhotoAssembler: AppleLivePhotoAssembler
     public let douyinProvider: DouyinProvider
     public let xiaohongshuProvider: XiaohongshuProvider
 
@@ -22,6 +23,7 @@ public final class AppEnvironment: ObservableObject {
         self.imageDownloader = ImageDownloader(client: client)
         self.videoDownloader = VideoDownloader(client: client)
         self.photoSaver = PhotoLibrarySaver()
+        self.livePhotoAssembler = AppleLivePhotoAssembler()
     }
 
     public func parseWebSnapshot(
@@ -89,6 +91,7 @@ private extension MediaResult {
             return LivePhotoAsset(
                 id: "\(platform.rawValue)-live-\(image.index)",
                 imageIndex: image.index,
+                platform: platform,
                 resourceID: image.resourceID,
                 imageCandidates: image.candidates,
                 videoCandidates: image.livePhotoVideoCandidates

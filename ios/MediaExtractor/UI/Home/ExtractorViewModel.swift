@@ -37,6 +37,7 @@ final class ExtractorViewModel: ObservableObject {
     private var toastTask: Task<Void, Never>?
     private var extractionStartedAt: Date?
     private var operationGeneration = UUID()
+    private var clipboardIngestor = ClipboardIngestor()
     private var successfulPreviewIndices: Set<Int> = []
     private var failedPreviewIndices: Set<Int> = []
     private(set) var fallbackURL: URL?
@@ -81,8 +82,32 @@ final class ExtractorViewModel: ObservableObject {
         return "低清预览将在显示时载入"
     }
 
+    var isSelectedImageLivePhoto: Bool {
+        result?.livePhotos.contains { $0.imageIndex == selectedImageIndex } == true
+    }
+
     func paste() {
         sourceText = UIPasteboard.general.string ?? ""
+        detectPlatform()
+    }
+
+    func checkClipboard(autoEnabled: Bool) {
+        let outcome = clipboardIngestor.inspect(
+            SystemPasteboardProvider(),
+            autoReadEnabled: autoEnabled,
+            isBusy: isLoading,
+            currentText: sourceText
+        )
+        if case let .autoFill(text) = outcome {
+            sourceText = text
+            detectPlatform()
+            showToast("已从剪贴板识别分享内容")
+        }
+    }
+
+    func applyExplicitPaste(_ text: String) {
+        guard !isLoading else { return }
+        sourceText = text
         detectPlatform()
     }
 
@@ -281,16 +306,33 @@ final class ExtractorViewModel: ObservableObject {
             phaseText = "正在保存图片"
             statusMessage = "正在保存第 \(selectedImageIndex + 1) 张图片"
             do {
+                if let livePhoto = result.livePhotos.first(where: { $0.imageIndex == selectedImageIndex }) {
+                    try await saveLivePhotoAsset(
+                        livePhoto,
+                        result: result,
+                        imageIndex: selectedImageIndex
+                    )
+                    guard generation == operationGeneration else { return }
+                    phaseText = "保存完成"
+                    statusMessage = "实况照片已由 PhotoKit 确认保存"
+                    showToast("实况照片 \(selectedImageIndex + 1) 已保存")
+                    isLoading = false
+                    activeOperation = nil
+                    return
+                }
                 let downloaded: DownloadedImage
                 let asset = result.images[selectedImageIndex]
-                if let selectedDownloadedImage {
+                if let selectedDownloadedImage,
+                   !ImageCandidatePolicy.saveable([selectedDownloadedImage.candidate], platform: result.platform).isEmpty {
                     downloaded = selectedDownloadedImage
-                } else if let cached = await imageResolutionCache.value(for: asset) {
+                } else if let cached = await imageResolutionCache.value(for: asset),
+                          !ImageCandidatePolicy.saveable([cached.candidate], platform: result.platform).isEmpty {
                     downloaded = cached
                 } else {
                     let resolution = try await environment.imageDownloader.download(
                         candidates: asset.candidates,
                         platform: result.platform,
+                        purpose: .save,
                         requestID: result.debug.requestID
                     )
                     downloaded = resolution.value
@@ -329,13 +371,20 @@ final class ExtractorViewModel: ObservableObject {
                 if Task.isCancelled { break }
                 statusMessage = "正在保存第 \(index + 1) / \(result.images.count) 张"
                 do {
+                    if let livePhoto = result.livePhotos.first(where: { $0.imageIndex == index }) {
+                        try await saveLivePhotoAsset(livePhoto, result: result, imageIndex: index)
+                        successes += 1
+                        continue
+                    }
                     let downloaded: DownloadedImage
-                    if let cached = await imageResolutionCache.value(for: asset) {
+                    if let cached = await imageResolutionCache.value(for: asset),
+                       !ImageCandidatePolicy.saveable([cached.candidate], platform: result.platform).isEmpty {
                         downloaded = cached
                     } else {
                         let resolution = try await environment.imageDownloader.download(
                             candidates: asset.candidates,
                             platform: result.platform,
+                            purpose: .save,
                             requestID: result.debug.requestID
                         )
                         downloaded = resolution.value
@@ -374,7 +423,7 @@ final class ExtractorViewModel: ObservableObject {
             return
         }
         let variant = variants[selectedVideoVariantIndex]
-        guard variant.watermarkRisk != .watermarked else {
+        guard variant.watermarkRisk != .watermarkedKnown else {
             player = nil
             errorMessage = MediaError.noCleanVideo.localizedDescription
             return
@@ -484,6 +533,44 @@ final class ExtractorViewModel: ObservableObject {
                 activeOperation = nil
             }
         }
+    }
+
+    private func saveLivePhotoAsset(
+        _ livePhoto: LivePhotoAsset,
+        result: MediaResult,
+        imageIndex: Int
+    ) async throws {
+        guard !livePhoto.imageCandidates.isEmpty, !livePhoto.videoCandidates.isEmpty else {
+            throw MediaError.livePhotoPairMissing
+        }
+        statusMessage = "正在下载实况静态图"
+        let imageResolution = try await environment.imageDownloader.download(
+            candidates: livePhoto.imageCandidates,
+            platform: result.platform,
+            purpose: .save,
+            requestID: result.debug.requestID
+        )
+        statusMessage = "正在下载实况动态资源"
+        let videoResolution = try await environment.videoDownloader.download(
+            variants: livePhoto.videoCandidates,
+            platform: result.platform,
+            requestID: result.debug.requestID
+        )
+        defer { try? FileManager.default.removeItem(at: videoResolution.value.fileURL) }
+        statusMessage = "正在生成 Apple 实况照片"
+        let resources = try await environment.livePhotoAssembler.assemble(
+            staticImage: imageResolution.value,
+            motionVideo: videoResolution.value
+        )
+        statusMessage = "正在保存实况照片"
+        do {
+            _ = try await environment.photoSaver.saveLivePhoto(resources)
+            await environment.livePhotoAssembler.cleanup(resources)
+        } catch {
+            await environment.livePhotoAssembler.cleanup(resources)
+            throw error
+        }
+        await imageResolutionCache.insert(imageResolution.value, for: result.images[imageIndex])
     }
 
     private func resetToInitialState() {
@@ -605,4 +692,10 @@ final class ExtractorViewModel: ObservableObject {
         if metadataRefreshed { current.debug.fallbackReason = "metadata_refreshed_once" }
         result = current
     }
+}
+
+private struct SystemPasteboardProvider: PasteboardProviding {
+    var hasStrings: Bool { UIPasteboard.general.hasStrings }
+    var changeCount: Int { UIPasteboard.general.changeCount }
+    var string: String? { UIPasteboard.general.string }
 }

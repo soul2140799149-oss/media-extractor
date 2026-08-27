@@ -1,9 +1,21 @@
 import Foundation
 
 public enum WatermarkRisk: String, Codable, Equatable, Sendable {
-    case clean
+    case cleanPreferred = "clean"
     case unknown
-    case watermarked
+    case watermarkedKnown = "watermarked"
+}
+
+public enum SourceTrust: String, Codable, Equatable, Sendable {
+    case originalStrong
+    case originalProbable
+    case displayUnknown
+    case watermarkedKnown
+}
+
+public enum MediaCandidateKind: String, Codable, Equatable, Sendable {
+    case image
+    case video
 }
 
 public enum CandidateProvenance: String, Codable, Equatable, Sendable {
@@ -17,15 +29,27 @@ public enum CandidateProvenance: String, Codable, Equatable, Sendable {
     case douyinRootPlayAddrH265
     case douyinRootPlayAddr256
     case douyinRootPlayAddr
+    case douyinDerivedPlay
     case douyinPlaybackEndpoint
+    case douyinWebKitStructuredPlayAddr
+    case douyinWebKitVideoElement
     case douyinDownloadAddr
     case xhsInfoOriginal
-    case xhsGeneratedOriginal
+    case xhsGeneratedCI
+    case xhsGeneratedSNS
     case xhsURLDefault
+    case xhsURLPre
+    case xhsWebpicDisplay
     case xhsPreview
     case xhsOriginVideoKey
     case xhsStreamOrigin
-    case xhsStreamTranscode
+    case xhsStreamMaster
+    case xhsStreamBackup
+    case xhsLegacyVideo
+    case xhsOGVideo
+    case xhsMetaVideo
+    case douyinLiveMotion
+    case xhsLiveMotion
 
     public static func infer(sourceField: String) -> CandidateProvenance {
         let field = sourceField.lowercased()
@@ -47,14 +71,18 @@ public enum CandidateProvenance: String, Codable, Equatable, Sendable {
         if field.contains("play_addr") || field.contains("playaddr") { return .douyinRootPlayAddr }
         if field.contains("originvideokey") { return .xhsOriginVideoKey }
         if field.contains("video.media.stream.origin") { return .xhsStreamOrigin }
-        if field.contains("video.media.stream") { return .xhsStreamTranscode }
-        if field.hasPrefix("token.") || field.hasPrefix("file_id.") { return .xhsGeneratedOriginal }
+        if field.contains("backupurls") || field.contains("backup_urls") { return .xhsStreamBackup }
+        if field.contains("video.media.stream") { return .xhsStreamMaster }
+        if field.hasPrefix("token.ci") || field.hasPrefix("file_id.ci") { return .xhsGeneratedCI }
+        if field.hasPrefix("token.sns") || field.hasPrefix("file_id.sns") { return .xhsGeneratedSNS }
         if field.hasPrefix("infolist.") {
             return field.contains("ori") || field.contains("original") || field.contains("raw")
                 ? .xhsInfoOriginal : .xhsPreview
         }
         if field == "urldefault" { return .xhsURLDefault }
-        if field == "urlpre" || field.contains("preview") { return .xhsPreview }
+        if field == "urlpre" { return .xhsURLPre }
+        if field.contains("webpic") { return .xhsWebpicDisplay }
+        if field.contains("preview") { return .xhsPreview }
         return .unknown
     }
 }
@@ -75,7 +103,11 @@ public struct VideoVariant: Codable, Equatable, Identifiable, Sendable {
     public var resourceID: String?
     public var progressive: Bool?
     public var watermarkRisk: WatermarkRisk
+    public var sourceTrust: SourceTrust
     public var provenance: CandidateProvenance
+    public var platform: Platform?
+    public var mediaKind: MediaCandidateKind
+    public var parserSource: String
     public var classifierReason: [String]
     public var status: String
     public var sourceStrategy: String
@@ -101,7 +133,11 @@ public struct VideoVariant: Codable, Equatable, Identifiable, Sendable {
         resourceID: String? = nil,
         progressive: Bool? = nil,
         watermarkRisk: WatermarkRisk = .unknown,
+        sourceTrust: SourceTrust = .displayUnknown,
         provenance: CandidateProvenance? = nil,
+        platform: Platform? = nil,
+        mediaKind: MediaCandidateKind = .video,
+        parserSource: String = "structured_state",
         classifierReason: [String] = [],
         status: String = "fallback_playback",
         sourceStrategy: String = "structured_unknown",
@@ -126,7 +162,11 @@ public struct VideoVariant: Codable, Equatable, Identifiable, Sendable {
         self.resourceID = resourceID
         self.progressive = progressive
         self.watermarkRisk = watermarkRisk
+        self.sourceTrust = sourceTrust
         self.provenance = provenance ?? CandidateProvenance.infer(sourceField: sourceField)
+        self.platform = platform
+        self.mediaKind = mediaKind
+        self.parserSource = parserSource
         self.classifierReason = classifierReason
         self.status = status
         self.sourceStrategy = sourceStrategy
@@ -139,9 +179,9 @@ public struct VideoVariant: Codable, Equatable, Identifiable, Sendable {
 
     public var watermarkState: String {
         switch watermarkRisk {
-        case .clean: return "clean"
+        case .cleanPreferred: return "clean"
         case .unknown: return "unknown"
-        case .watermarked: return "watermarked"
+        case .watermarkedKnown: return "watermarked"
         }
     }
 }

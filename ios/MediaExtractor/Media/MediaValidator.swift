@@ -6,7 +6,9 @@ public struct MediaValidator: Sendable {
 
     public func validateImage(data: Data, contentType: String?) throws {
         guard !data.isEmpty else { throw MediaError.mediaValidation("图片响应为空。") }
-        if let contentType, !contentType.lowercased().hasPrefix("image/") {
+        if let contentType,
+           !contentType.lowercased().hasPrefix("image/"),
+           contentType.lowercased() != "application/octet-stream" {
             throw MediaError.invalidContentType(contentType)
         }
         let prefix = data.prefix(256)

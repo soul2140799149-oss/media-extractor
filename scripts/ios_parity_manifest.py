@@ -13,12 +13,21 @@ CANDIDATE_FIXTURES = [
     "douyin_video_multimirror.json",
     "douyin_video_download_addr_watermark.json",
     "douyin_video_octet_ftyp.json",
+    "douyin_video_bit_rate_clean.json",
+    "douyin_video_playwm.json",
+    "douyin_live_photo.json",
     "xhs_note_display_url_default.json",
     "xhs_note_notes_pre_post.json",
     "xhs_note_spectrum.json",
     "xhs_note_video_origin_key.json",
     "xhs_note_video_stream_backups.json",
     "xhs_multi_note_detail_map.json",
+    "xhs_notes_pre_post.json",
+    "xhs_image_octet_stream_metadata.json",
+    "xhs_video_origin_key.json",
+    "xhs_video_stream_backup.json",
+    "xhs_live_photo.json",
+    "xhs_multi_image_partial_failure.json",
 ]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))

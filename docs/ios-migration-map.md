@@ -26,7 +26,7 @@
 - `/share/slides/<id>` 为空壳时回退到官方 `https://www.iesdouyin.com/share/note/<id>/`。
 - gallery 支持 `images`、`image_list`、`imageList` 以及 `image_post_info` 对应数组；选择有效资产最多的数组，仅在等长且资源身份对齐时合并镜像。
 - 图片 candidate 优先级：`watermark_free_download_url_list`、`origin_image`、普通 `url_list/urlList/url`、download 字段、`display_image`、`owner_watermark_image`。全部镜像保留；strict 模式永不选择 owner watermark。
-- Live Photo 视频来自每张图的 `video`、`video.stream.h264`、`video_play_addr`、`video_download_addr`，与静态图片 candidate 分开。
+- Live Photo 仅在 `live_photo_type == 1`、`clip_type == 5`、图项明确 `video` 或 `videoUrl` 时建立静态/动态一一配对；动态资源不计作普通作品视频。
 - 视频收集全部 bitrate/root play/download/preview 字段与镜像。`bit_rate[].play_addr` 和 root `play_addr*` 只要没有显式 watermark marker 就属于 clean-preferred，不要求 URL 出现 `watermark=0`；direct CDN 先于 `/aweme/v1/play/`，`download_addr` 即使没有 marker 也不进入 strict 成功集合。
 - `requests` 连接重置时，Windows 当前用 `curl-cffi` Safari iOS impersonation；iOS 不移植它，改为 WKWebView fallback。
 
@@ -40,8 +40,8 @@
 - `noteDetailMap` 存在时必须匹配目标 note ID；不允许退到另一篇笔记，也不使用 OG 图片冒充 `imageList`。
 - 每个 `imageList` 项保持一个 `ImageAsset` 和原始 index。候选读取 `fileId/file_id`、`infoList[].imageScene/url`、`urlDefault`、`urlPre`、`url/urlList`、width/height。
 - `imageScene` 的 ORI/ORIGINAL/RAW 属于可信原始候选；从 `notes_pre_post`、`note_pre_post_uhdr`、`notes_uhdr`、`spectrum` 起保留完整多级 resource path，并生成 bd/hw/qc/ci 矩阵。DFT、`urlDefault`、`urlPre`、webpic/display 只作诊断候选，strict 模式不在原始矩阵失败后静默回退。
-- 图片 selection version 为 3；旧选择缓存失效。URL 去重保持 first-seen/priority 顺序，不合并不同 gallery index。
-- Live Photo 仅把 image item 的 H.264 stream 放入 paired candidates；明确 `livePhoto: false` 时不视为 Live Photo。
+- 图片 selection version 为 4；旧 display URL 选择缓存失效。URL 去重保持 first-seen/priority 顺序，不合并不同 gallery index。
+- Live Photo 只有图项明确 `livePhoto/dynamic` 标记且存在 motion stream 时才建立 paired candidates；不再把未标记但偶然含 `stream` 的普通图片误判为 Live Photo。
 - 根 `video` 存在时视频优先于 `imageList`；`consumer.originVideoKey` 始终第一，随后 `media.stream.origin`，再按 h264/h265/hevc/av1/mp4 读取每个 master 与全部 backup URL。视频 selection version 为 3。
 
 ### X / Twitter
@@ -96,8 +96,15 @@
    - 替代方案：继续由 `URLSessionDownloadTask` 执行真实 GET，并在落盘后读取前 64 KiB 验证 `ftyp`/HLS/WebM/TS，接受 200/206 与 `application/octet-stream`，拒绝 HTML/JSON；候选仍按镜像串行尝试。该方案多消耗失败候选的下载流量，但不会因服务器忽略 Range 而误杀有效视频。
    - 人工确认：不需要；这是保持正确性和当前下载边界的实现替代，真机仍需验证 CDN 行为。
 
+5. **指定原生 Douyin 参考仓库已归档**
+   - 文档原方案：逐项核对 `Francis-Xavier-code/tiktok-douyin-dl` 的 `apple/`、`apps/` 和架构文档。
+   - 实际发现：该地址已重定向到 `yxxbc/tiktok-douyin-dl`，仓库于 2026-08-22 归档，当前公开分支只剩 README/策略文件，不再包含上述源码目录。
+   - 替代方案：仅把其 README 当作原生 iOS 可行性历史证据；Douyin 候选行为继续以当前 Python fixtures、`jiji262/douyin-downloader` 与 `yt-dlp` 的来源分层为依据，独立在现有 Swift 架构实现。
+   - 人工确认：不需要；未复制或引入该归档仓库代码。
+
 ## NEEDS_DEVICE_TEST
 
 - LiveContainer JIT-less 中的 URLSession、redirect/download、WKWebView/JavaScript/cookie、Photos add-only、图片和视频保存。
 - 平台真实 iPhone 网络下的 CDN header/cookie、403 fallback 和 WebView 会话衔接。
-- Live Photo 第一阶段只验证静态/paired video 数据；系统 Live Photo pairing 不在 Canary 成功声明范围内。
+- Apple Live Photo 的 MakerApple `17`、MOV content identifier、still-image-time、PHLivePhoto smoke test 与同一 creation request 保存已实现；Photos 中真实 Live badge、长按动态、音频与 key photo 仍必须真机验证。
+- 自动剪贴板读取权限提示、拒绝后的 UIPasteControl fallback、从后台回到 active 的去重行为必须真机验证。

@@ -25,7 +25,7 @@ public actor VideoDownloader {
     ) async throws -> CandidateResolution<DownloadedVideo, VideoVariant> {
         let recorder = ParseTraceRecorder(requestID: requestID ?? UUID().uuidString)
         let traceID = recorder.requestID
-        let initialCandidates = VideoCandidatePolicy.selectable(variants, platform: platform)
+        let initialCandidates = VideoCandidatePolicy.saveable(variants, platform: platform)
         if platform == .douyin, initialCandidates.isEmpty, !variants.isEmpty {
             throw MediaError.noCleanVideo
         }
@@ -48,7 +48,7 @@ public actor VideoDownloader {
                   let refreshMetadata
             else { throw error }
             try Task.checkCancellation()
-            var refreshedCandidates = VideoCandidatePolicy.selectable(try await refreshMetadata(), platform: platform)
+            var refreshedCandidates = VideoCandidatePolicy.saveable(try await refreshMetadata(), platform: platform)
             let nextRevision = (initialCandidates.map(\.metadataRevision).max() ?? 0) + 1
             for index in refreshedCandidates.indices {
                 refreshedCandidates[index].metadataRevision = nextRevision
