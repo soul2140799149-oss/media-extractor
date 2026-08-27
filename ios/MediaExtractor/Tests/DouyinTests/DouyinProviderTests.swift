@@ -147,7 +147,9 @@ private actor DouyinPageTransport: HTTPTransport {
         from: item,
         referer: URL(string: "https://www.douyin.com/video/1")!
     ))
-    #expect(asset.variants.contains { $0.provenance == .douyinDerivedPlay && $0.url.path.contains("/play/") })
+    #expect(asset.variants.contains {
+        $0.provenance == .douyinDerivedPlay && $0.url.pathComponents.contains("play")
+    })
     #expect(asset.variants.contains { $0.url.path.contains("playwm") } == false)
     #expect(asset.diagnosticVariants.contains { $0.url.path.contains("playwm") && $0.watermarkRisk == .watermarkedKnown })
 }
