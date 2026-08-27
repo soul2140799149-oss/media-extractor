@@ -553,7 +553,7 @@ public struct XVideoProvider: MediaProvider {
         let posterCandidate = poster.flatMap(URL.init(string:)).map {
             ImageCandidate(url: $0, priority: 0, headers: HTTPClient.defaultHeaders(purpose: .image), sourceField: "x.video.poster")
         }
-        let mp4 = variants.filter { $0.progressive || $0.url.pathExtension.lowercased() == "mp4" }
+        let mp4 = variants.filter { $0.progressive == true || $0.url.pathExtension.lowercased() == "mp4" }
         return VideoAsset(
             id: id,
             thumbnail: posterCandidate,
