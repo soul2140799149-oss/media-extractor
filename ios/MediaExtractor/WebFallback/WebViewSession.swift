@@ -8,6 +8,7 @@ public struct WebPageSnapshot {
     public var html: String
     public var initialStateJSON: String?
     public var cookies: [HTTPCookie]
+    public var resourceURLs: [URL] = []
 }
 
 @MainActor
@@ -48,12 +49,25 @@ public final class WebViewSession: NSObject, ObservableObject, WKNavigationDeleg
         }
         let cookies = await webView.configuration.websiteDataStore.httpCookieStore.allCookies()
         let stateValue = try? await webView.evaluateJavaScript(XHSStateSerializationScript.source)
+        let resourceScript = """
+        (() => {
+          const values = performance.getEntriesByType('resource').map(entry => entry.name);
+          document.querySelectorAll('video,video source').forEach(node => {
+            if (node.currentSrc) values.push(node.currentSrc);
+            if (node.src) values.push(node.src);
+          });
+          return Array.from(new Set(values)).filter(value => typeof value === 'string');
+        })()
+        """
+        let resourceValue = try? await webView.evaluateJavaScript(resourceScript)
+        let resourceURLs = (resourceValue as? [String] ?? []).compactMap(URL.init(string:))
         return WebPageSnapshot(
             sourceURL: sourceURL,
             resolvedURL: resolvedURL,
             html: html,
             initialStateJSON: stateValue as? String,
-            cookies: cookies
+            cookies: cookies,
+            resourceURLs: resourceURLs
         )
     }
 

@@ -8,6 +8,27 @@ public enum ImageAssetResolutionState: String, Codable, Equatable, Sendable {
     case failed
 }
 
+public enum XHSResourceIdentityClass: String, Codable, Equatable, Sendable {
+    case notesPrePost
+    case spectrum
+    case uhdr
+    case direct1040
+    case direct1000
+    case otherOriginalToken
+    case uuidDisplayDerivative
+    case legacyDisplayPath
+    case unknown
+
+    public var isHighConfidenceOriginal: Bool {
+        switch self {
+        case .notesPrePost, .spectrum, .uhdr, .direct1040, .direct1000, .otherOriginalToken:
+            return true
+        case .uuidDisplayDerivative, .legacyDisplayPath, .unknown:
+            return false
+        }
+    }
+}
+
 public struct ImageAsset: Codable, Equatable, Identifiable, Sendable {
     public var id: String
     public var index: Int
@@ -18,6 +39,7 @@ public struct ImageAsset: Codable, Equatable, Identifiable, Sendable {
     public var livePhotoVideoCandidates: [VideoVariant]
     public var sourceArray: String?
     public var resourcePath: String?
+    public var resourceIdentityClass: XHSResourceIdentityClass
     public var candidateVersion: String
     public var resolutionState: ImageAssetResolutionState
 
@@ -31,6 +53,7 @@ public struct ImageAsset: Codable, Equatable, Identifiable, Sendable {
         livePhotoVideoCandidates: [VideoVariant] = [],
         sourceArray: String? = nil,
         resourcePath: String? = nil,
+        resourceIdentityClass: XHSResourceIdentityClass = .unknown,
         candidateVersion: String = "",
         resolutionState: ImageAssetResolutionState = .unresolved
     ) {
@@ -43,6 +66,7 @@ public struct ImageAsset: Codable, Equatable, Identifiable, Sendable {
         self.livePhotoVideoCandidates = livePhotoVideoCandidates
         self.sourceArray = sourceArray
         self.resourcePath = resourcePath
+        self.resourceIdentityClass = resourceIdentityClass
         self.candidateVersion = candidateVersion
         self.resolutionState = resolutionState
     }

@@ -52,7 +52,8 @@ public final class AppEnvironment: ObservableObject {
             result = try xVideoProvider.parseWebSnapshot(
                 html: snapshot.html,
                 sourceURL: snapshot.sourceURL,
-                resolvedURL: snapshot.resolvedURL
+                resolvedURL: snapshot.resolvedURL,
+                resourceURLs: snapshot.resourceURLs
             )
         }
         result.addCandidateCookies(snapshot.cookies, bridge: WebCookieBridge())

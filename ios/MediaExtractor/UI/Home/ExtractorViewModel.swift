@@ -285,8 +285,10 @@ final class ExtractorViewModel: ObservableObject {
                 [resolution.value.candidate], platform: result.platform
             ).isEmpty
             setImageResolutionState(isResolvedOriginal ? .resolvedOriginal : .previewOnly, at: index)
-            updateDebugCandidate(
-                resolution.candidate.sourceField,
+            updateDebugImageCandidate(
+                resolution.candidate,
+                asset: asset,
+                purpose: "preview",
                 failures: resolution.failures,
                 attempts: resolution.attempts,
                 metadataRefreshed: resolution.metadataRefreshed
@@ -365,6 +367,7 @@ final class ExtractorViewModel: ObservableObject {
                 }
                 try await environment.photoSaver.saveImage(downloaded, index: selectedImageIndex)
                 guard generation == operationGeneration else { return }
+                updateDebugImageCandidate(downloaded.candidate, asset: asset, purpose: "save", failures: [])
                 setImageResolutionState(.resolvedOriginal, at: selectedImageIndex)
                 phaseText = "保存完成"
                 statusMessage = "图片已由 PhotoKit 确认保存"
@@ -419,6 +422,7 @@ final class ExtractorViewModel: ObservableObject {
                         await imageResolutionCache.insert(downloaded, for: asset)
                     }
                     try await environment.photoSaver.saveImage(downloaded, index: index)
+                    updateDebugImageCandidate(downloaded.candidate, asset: asset, purpose: "save", failures: [])
                     setImageResolutionState(.resolvedOriginal, at: index)
                     successes += 1
                 } catch {
@@ -712,6 +716,33 @@ final class ExtractorViewModel: ObservableObject {
         current.debug.fallbackReason = failures.last?.reason
         current.debug.attempts.append(contentsOf: attempts)
         if metadataRefreshed { current.debug.fallbackReason = "metadata_refreshed_once" }
+        result = current
+    }
+
+    private func updateDebugImageCandidate(
+        _ candidate: ImageCandidate,
+        asset: ImageAsset,
+        purpose: String,
+        failures: [CandidateFailure],
+        attempts: [AttemptTrace] = [],
+        metadataRefreshed: Bool = false
+    ) {
+        updateDebugCandidate(
+            candidate.sourceField,
+            failures: failures,
+            attempts: attempts,
+            metadataRefreshed: metadataRefreshed
+        )
+        guard var current = result, current.platform == .xiaohongshu else { return }
+        let prefix = "xhsImage\(asset.index)"
+        current.metadata["\(prefix)IdentityClass"] = asset.resourceIdentityClass.rawValue
+        current.metadata["\(prefix)\(purpose.capitalized)SelectedHost"] = PlatformRouter.normalizedHost(candidate.url)
+        current.metadata["\(prefix)\(purpose.capitalized)Source"] = candidate.sourceField
+        if purpose == "preview" {
+            current.metadata["\(prefix)PreviewIsDisplayFallback"] = String(
+                ImageCandidatePolicy.saveable([candidate], platform: .xiaohongshu).isEmpty
+            )
+        }
         result = current
     }
 

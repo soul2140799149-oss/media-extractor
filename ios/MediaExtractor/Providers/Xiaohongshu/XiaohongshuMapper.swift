@@ -1,7 +1,7 @@
 import Foundation
 
 struct XiaohongshuMapper {
-    static let candidateSelectionVersion = 5
+    static let candidateSelectionVersion = 6
     private static let resourceRoots: Set<String> = [
         "notes_pre_post", "note_pre_post_uhdr", "notes_uhdr", "spectrum",
     ]
@@ -75,6 +75,7 @@ struct XiaohongshuMapper {
                 "xhsImageSelectedProvenance": firstImageCandidate?.provenance.rawValue ?? "",
                 "xhsImageSelectedHost": firstImageCandidate.map { PlatformRouter.normalizedHost($0.url) } ?? "",
                 "xhsImageSelectionVersion": String(Self.candidateSelectionVersion),
+                "xhsImageIdentityClasses": images.map { $0.resourceIdentityClass.rawValue }.joined(separator: ","),
                 "xhsH264Count": String(videoVariants.filter { $0.codec?.lowercased() == "h264" }.count),
                 "xhsH265Count": String(videoVariants.filter { $0.codec?.lowercased() == "h265" }.count),
                 "xhsAV1Count": String(videoVariants.filter { $0.codec?.lowercased() == "av1" }.count),
@@ -148,6 +149,8 @@ struct XiaohongshuMapper {
                 else if upper.contains("PRV") { priority = 90 }
                 else { priority = 70 }
                 for (mirror, url) in ProviderParsing.mediaURLs(in: info["url"], forceHTTPS: true).enumerated() {
+                    let identity = resourceIdentity(from: url, sourceField: "infoList.\(scene)")
+                    let isVerifiedOriginalScene = isOriginalScene && identity?.identityClass.isHighConfidenceOriginal == true
                     candidates.append(ImageCandidate(
                         id: "xhs-image-\(index)-info-\(scene)-\(mirror)",
                         url: url,
@@ -160,11 +163,11 @@ struct XiaohongshuMapper {
                         resourceID: resourceID,
                         fileID: explicitFileID,
                         dataSize: ProviderParsing.firstInt(info, keys: "fileSize", "data_size") ?? ProviderParsing.firstInt(image, keys: "fileSize"),
-                        isOriginal: isOriginalScene,
+                        isOriginal: isVerifiedOriginalScene,
                         isKnownWatermarkedSource: hasExplicitWatermarkMarker(url),
-                        watermarkRisk: hasExplicitWatermarkMarker(url) ? .watermarkedKnown : (isOriginalScene ? .cleanPreferred : .unknown),
-                        sourceTrust: hasExplicitWatermarkMarker(url) ? .watermarkedKnown : (isOriginalScene ? .originalStrong : ((upper.contains("DWN") || upper.contains("DLD")) ? .originalProbable : .displayUnknown)),
-                        provenance: isOriginalScene ? .xhsInfoOriginal : .xhsPreview,
+                        watermarkRisk: hasExplicitWatermarkMarker(url) ? .watermarkedKnown : (isVerifiedOriginalScene ? .cleanPreferred : .unknown),
+                        sourceTrust: hasExplicitWatermarkMarker(url) ? .watermarkedKnown : (isVerifiedOriginalScene ? .originalStrong : .displayUnknown),
+                        provenance: isVerifiedOriginalScene ? .xhsInfoOriginal : .xhsPreview,
                         platform: .xiaohongshu,
                         mirrorIndex: mirror,
                         selectionVersion: Self.candidateSelectionVersion
@@ -196,54 +199,67 @@ struct XiaohongshuMapper {
             }
         }
 
+        let rawURLs = rawImageURLCandidates(from: image)
+        var existingURLs = Set(candidates.map { $0.url.absoluteString })
+        for (order, raw) in rawURLs.enumerated() where existingURLs.insert(raw.url.absoluteString).inserted {
+            candidates.append(ImageCandidate(
+                id: "xhs-image-\(index)-nested-\(order)",
+                url: raw.url,
+                width: width,
+                height: height,
+                priority: 70 + order,
+                headers: headers,
+                sourceField: raw.sourceField,
+                resourceID: resourceID,
+                fileID: explicitFileID,
+                isKnownWatermarkedSource: hasExplicitWatermarkMarker(raw.url),
+                watermarkRisk: hasExplicitWatermarkMarker(raw.url) ? .watermarkedKnown : .unknown,
+                sourceTrust: hasExplicitWatermarkMarker(raw.url) ? .watermarkedKnown : .displayUnknown,
+                provenance: isProcessedDisplayURL(raw.url) ? .xhsWebpicDisplay : .xhsPreview,
+                platform: .xiaohongshu,
+                mirrorIndex: order,
+                selectionVersion: Self.candidateSelectionVersion
+            ))
+        }
+
         var generated: [ImageCandidate] = []
-        var seenTokens: Set<String> = []
-        var resourcePath: String?
-        for original in candidates {
-            guard let token = resourceToken(from: original.url), seenTokens.insert(token).inserted else { continue }
-            resourcePath = token
-            generated += tokenCandidates(token).enumerated().map { offset, named in
-                return ImageCandidate(
-                    id: "xhs-image-\(index)-generated-\(offset)",
+        var identities = rawURLs.compactMap { raw -> XHSResourceIdentity? in
+            guard var identity = resourceIdentity(from: raw.url, sourceField: raw.sourceField) else { return nil }
+            identity.sourceOrder = raw.sourceOrder
+            return identity
+        }
+        if let explicitFileID,
+           let identity = resourceIdentity(fromRawPath: explicitFileID, sourceField: "fileId") {
+            identities.append(identity)
+        }
+        var seenIdentities: Set<String> = []
+        identities = identities.filter {
+            seenIdentities.insert("\($0.identityClass.rawValue):\($0.resourcePath)").inserted
+        }.sorted { left, right in
+            let leftRank = identityRank(left.identityClass)
+            let rightRank = identityRank(right.identityClass)
+            return leftRank == rightRank ? left.sourceOrder < right.sourceOrder : leftRank < rightRank
+        }
+        let originalIdentities = identities.filter { $0.identityClass.isHighConfidenceOriginal }
+        let selectedIdentity = originalIdentities.first ?? identities.first
+        let resourcePath = selectedIdentity?.resourcePath
+        for (identityIndex, identity) in originalIdentities.enumerated() {
+            generated += tokenCandidates(identity.resourcePath).enumerated().map { offset, named in
+                ImageCandidate(
+                    id: "xhs-image-\(index)-generated-\(identityIndex)-\(offset)",
                     url: named.url,
-                    width: original.width,
-                    height: original.height,
-                    priority: 8 + offset,
+                    width: width,
+                    height: height,
+                    priority: identityIndex * 10 + offset,
                     headers: headers,
-                    sourceField: named.name,
+                    sourceField: "identity.\(identity.identityClass.rawValue).\(named.name)",
                     resourceID: resourceID,
                     fileID: explicitFileID,
-                    dataSize: original.dataSize,
                     isOriginal: true,
                     isKnownWatermarkedSource: false,
                     watermarkRisk: .cleanPreferred,
                     sourceTrust: .originalStrong,
-                    provenance: named.name.contains(".ci") ? .xhsGeneratedCI : .xhsGeneratedSNS,
-                    platform: .xiaohongshu,
-                    mirrorIndex: offset,
-                    selectionVersion: Self.candidateSelectionVersion
-                )
-            }
-            break
-        }
-        if let explicitFileID,
-           let fileToken = resourceToken(fromRawPath: explicitFileID),
-           fileToken != resourcePath {
-            generated += tokenCandidates(fileToken).enumerated().map { offset, named in
-                ImageCandidate(
-                    id: "xhs-image-\(index)-fileid-\(offset)",
-                    url: named.url,
-                    width: width,
-                    height: height,
-                    priority: 14 + offset,
-                    headers: headers,
-                    sourceField: named.name.replacingOccurrences(of: "token.", with: "file_id."),
-                    resourceID: explicitFileID,
-                    fileID: explicitFileID,
-                    isOriginal: true,
-                    watermarkRisk: .cleanPreferred,
-                    sourceTrust: .originalStrong,
-                    provenance: named.name.contains(".ci") ? .xhsGeneratedCI : .xhsGeneratedSNS,
+                    provenance: named.name.contains("ci-") ? .xhsGeneratedCI : .xhsGeneratedSNS,
                     platform: .xiaohongshu,
                     mirrorIndex: offset,
                     selectionVersion: Self.candidateSelectionVersion
@@ -295,6 +311,7 @@ struct XiaohongshuMapper {
             livePhotoVideoCandidates: ProviderParsing.rankVideoVariants(live),
             sourceArray: "note.imageList",
             resourcePath: resourcePath,
+            resourceIdentityClass: selectedIdentity?.identityClass ?? .unknown,
             candidateVersion: String(Self.candidateSelectionVersion)
         )
     }
@@ -449,37 +466,124 @@ struct XiaohongshuMapper {
     }
 
     func resourceToken(from url: URL) -> String? {
-        let host = PlatformRouter.normalizedHost(url)
-        guard PlatformRouter.hostMatches(host, roots: ["xiaohongshu.com", "xhscdn.com"]) else { return nil }
-        guard let encodedPath = URLComponents(url: url, resolvingAgainstBaseURL: false)?.percentEncodedPath,
-              let decoded = encodedPath.removingPercentEncoding
+        guard let identity = resourceIdentity(from: url, sourceField: "url"),
+              identity.identityClass.isHighConfidenceOriginal
         else { return nil }
-        return resourceToken(fromRawPath: decoded)
-    }
-
-    private func resourceToken(fromRawPath value: String) -> String? {
-        let rawPath = value.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-            .split(separator: "!", maxSplits: 1).first.map(String.init) ?? ""
-        guard safeToken(rawPath) else { return nil }
-        let parts = rawPath.split(separator: "/").map(String.init)
-        if let index = parts.firstIndex(where: { Self.resourceRoots.contains($0) }) {
-            return parts[index...].joined(separator: "/")
-        }
-        return nil
+        return identity.resourcePath
     }
 
     private func tokenCandidates(_ token: String) -> [(name: String, url: URL)] {
         guard safeToken(token) else { return [] }
         return [
-            ("token.sns-img-bd", URL(string: "https://sns-img-bd.xhscdn.com/\(token)")!),
-            ("token.ci-png", URL(string: "https://ci.xiaohongshu.com/\(token)?imageView2/format/png")!),
-            ("token.ci-jpeg", URL(string: "https://ci.xiaohongshu.com/\(token)?imageView2/format/jpeg")!),
-            ("token.sns-img-hw", URL(string: "https://sns-img-hw.xhscdn.com/\(token)")!),
-            ("token.sns-img-qc", URL(string: "https://sns-img-qc.xhscdn.com/\(token)")!),
-            ("token.sns-img-al", URL(string: "https://sns-img-al.xhscdn.com/\(token)")!),
-            ("token.ci-heic", URL(string: "https://ci.xiaohongshu.com/\(token)?imageView2/format/heic")!),
-            ("token.ci-webp", URL(string: "https://ci.xiaohongshu.com/\(token)?imageView2/format/webp")!),
+            ("sns-img-bd", URL(string: "https://sns-img-bd.xhscdn.com/\(token)")!),
+            ("ci-2-w-png", URL(string: "https://ci.xiaohongshu.com/\(token)?imageView2/2/w/format/png")!),
+            ("ci-png", URL(string: "https://ci.xiaohongshu.com/\(token)?imageView2/format/png")!),
+            ("ci-jpeg", URL(string: "https://ci.xiaohongshu.com/\(token)?imageView2/format/jpeg")!),
+            ("sns-img-hw", URL(string: "https://sns-img-hw.xhscdn.com/\(token)")!),
+            ("sns-img-qc", URL(string: "https://sns-img-qc.xhscdn.com/\(token)")!),
+            ("sns-img-al", URL(string: "https://sns-img-al.xhscdn.com/\(token)")!),
         ]
+    }
+
+    private func rawImageURLCandidates(from image: [String: Any]) -> [RawImageURLCandidate] {
+        var result: [RawImageURLCandidate] = []
+        var seen: Set<String> = []
+        var order = 0
+        var nodes = 0
+        func walk(_ value: Any, path: String, depth: Int) {
+            nodes += 1
+            guard depth <= 5, nodes <= 300 else { return }
+            if let text = value as? String,
+               let url = ProviderParsing.normalizedMediaURL(text, forceHTTPS: true) {
+                let host = PlatformRouter.normalizedHost(url)
+                guard PlatformRouter.hostMatches(host, roots: ["xiaohongshu.com", "xhscdn.com"]),
+                      host.contains("img") || host.contains("webpic") || host == "ci.xiaohongshu.com"
+                else { return }
+                if seen.insert(url.absoluteString).inserted {
+                    result.append(RawImageURLCandidate(url: url, sourceField: path, sourceOrder: order))
+                    order += 1
+                }
+            } else if let array = value as? [Any] {
+                for (index, child) in array.enumerated() {
+                    walk(child, path: "\(path)[\(index)]", depth: depth + 1)
+                }
+            } else if let dictionary = value as? [String: Any] {
+                for key in dictionary.keys.sorted() {
+                    if let child = dictionary[key] {
+                        walk(child, path: path.isEmpty ? key : "\(path).\(key)", depth: depth + 1)
+                    }
+                }
+            }
+        }
+        walk(image, path: "image", depth: 0)
+        return result
+    }
+
+    private func resourceIdentity(from url: URL, sourceField: String) -> XHSResourceIdentity? {
+        let host = PlatformRouter.normalizedHost(url)
+        guard PlatformRouter.hostMatches(host, roots: ["xiaohongshu.com", "xhscdn.com"]),
+              let encodedPath = URLComponents(url: url, resolvingAgainstBaseURL: false)?.percentEncodedPath,
+              let decoded = encodedPath.removingPercentEncoding
+        else { return nil }
+        return resourceIdentity(fromRawPath: decoded, sourceField: sourceField, host: host, url: url)
+    }
+
+    private func resourceIdentity(
+        fromRawPath value: String,
+        sourceField: String,
+        host: String = "",
+        url: URL? = nil
+    ) -> XHSResourceIdentity? {
+        let rawPath = value.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            .split(separator: "!", maxSplits: 1).first.map(String.init) ?? ""
+        guard safeToken(rawPath) else { return nil }
+        let parts = rawPath.split(separator: "/").map(String.init)
+        if let index = parts.firstIndex(where: { Self.resourceRoots.contains($0) }) {
+            let root = parts[index]
+            let identityClass: XHSResourceIdentityClass
+            if root == "notes_pre_post" { identityClass = .notesPrePost }
+            else if root == "spectrum" { identityClass = .spectrum }
+            else { identityClass = .uhdr }
+            return XHSResourceIdentity(
+                resourcePath: parts[index...].joined(separator: "/"),
+                identityClass: identityClass,
+                sourceField: sourceField,
+                host: host
+            )
+        }
+        if let index = parts.firstIndex(where: { $0.lowercased().hasPrefix("1040") }) {
+            return XHSResourceIdentity(resourcePath: parts[index...].joined(separator: "/"), identityClass: .direct1040, sourceField: sourceField, host: host)
+        }
+        if let index = parts.firstIndex(where: { $0.lowercased().hasPrefix("1000") }) {
+            return XHSResourceIdentity(resourcePath: parts[index...].joined(separator: "/"), identityClass: .direct1000, sourceField: sourceField, host: host)
+        }
+        if parts.containsConsecutive(["110", "0"]) {
+            return XHSResourceIdentity(resourcePath: rawPath, identityClass: .legacyDisplayPath, sourceField: sourceField, host: host)
+        }
+        if let last = parts.last,
+           last.range(of: #"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"#, options: .regularExpression) != nil {
+            return XHSResourceIdentity(resourcePath: last, identityClass: .uuidDisplayDerivative, sourceField: sourceField, host: host)
+        }
+        let lowerSource = sourceField.lowercased()
+        if (lowerSource.contains("ori") || lowerSource.contains("raw") || lowerSource == "fileid"),
+           let last = parts.last, safeToken(last), url?.query == nil {
+            return XHSResourceIdentity(resourcePath: last, identityClass: .otherOriginalToken, sourceField: sourceField, host: host)
+        }
+        return XHSResourceIdentity(resourcePath: rawPath, identityClass: .unknown, sourceField: sourceField, host: host)
+    }
+
+    private func identityRank(_ identityClass: XHSResourceIdentityClass) -> Int {
+        switch identityClass {
+        case .notesPrePost: return 0
+        case .spectrum: return 1
+        case .uhdr: return 2
+        case .direct1040: return 3
+        case .direct1000: return 4
+        case .otherOriginalToken: return 5
+        case .unknown: return 6
+        case .legacyDisplayPath: return 7
+        case .uuidDisplayDerivative: return 8
+        }
     }
 
     private func safeToken(_ token: String) -> Bool {
@@ -529,6 +633,20 @@ struct XiaohongshuMapper {
         walk(value, depth: 0)
         return result
     }
+}
+
+private struct RawImageURLCandidate {
+    let url: URL
+    let sourceField: String
+    let sourceOrder: Int
+}
+
+private struct XHSResourceIdentity {
+    let resourcePath: String
+    let identityClass: XHSResourceIdentityClass
+    let sourceField: String
+    let host: String
+    var sourceOrder: Int = 0
 }
 
 private extension Array where Element == String {

@@ -17,45 +17,83 @@ public struct XVideoProvider: MediaProvider {
             throw MediaError.invalidURL("只支持 X/Twitter 的公开帖子链接。")
         }
         let requestID = suppliedRequestID ?? UUID().uuidString
-        let token = try XSyndicationToken.make(for: postID)
+        let recorder = ParseTraceRecorder(requestID: requestID)
+        var lastFailure: Error?
+        for strategy in XSyndicationRequestStrategy.allCases {
+            do {
+                let endpoint = try Self.syndicationURL(postID: postID, strategy: strategy)
+                let response = try await client.send(
+                    HTTPRequest(
+                        url: endpoint,
+                        headers: [
+                            "Accept": "application/json,text/plain,*/*",
+                            "Referer": "https://platform.twitter.com/",
+                            "User-Agent": HTTPClient.mobileSafariUserAgent,
+                        ],
+                        purpose: .page,
+                        platform: .twitter,
+                        maximumBodyBytes: 8 * 1024 * 1024,
+                        maximumRedirects: 0,
+                        acceptedContentTypes: ["application/json", "text/plain"],
+                        cacheMode: .reloadIgnoringCache,
+                        trace: NetworkTraceContext(
+                            requestID: requestID,
+                            phase: "x_syndication_\(strategy.rawValue)",
+                            recorder: recorder
+                        )
+                    ),
+                    retryPolicy: .init(maximumAttempts: 2)
+                )
+                let decoded = try XSyndicationDecoder.decode(response.body)
+                var result = try Self.map(
+                    payload: decoded.payload,
+                    postID: postID,
+                    sourceURL: sourceURL,
+                    response: response,
+                    requestID: requestID
+                )
+                result.metadata["xRequestStrategy"] = strategy.rawValue
+                result.metadata["xDecoderPath"] = decoded.decoderPath.rawValue
+                result.metadata["xDecoderError"] = decoded.decoderError ?? ""
+                result.metadata["xTopLevelKeys"] = decoded.payload.keys.sorted().joined(separator: ",")
+                result.metadata["xTypeName"] = Self.string(decoded.payload["__typename"]) ?? ""
+                result.metadata["xBodyBytes"] = String(response.body.count)
+                result.metadata["xTopLevelVideoPresent"] = String(decoded.payload["video"] != nil)
+                result.metadata["xMediaDetailsCount"] = String((decoded.payload["mediaDetails"] as? [Any])?.count ?? 0)
+                result.metadata["xWebKitUsed"] = "false"
+                result.debug.attempts = await recorder.snapshot()
+                return result
+            } catch is CancellationError {
+                throw MediaError.cancelled
+            } catch {
+                lastFailure = error
+            }
+        }
+        let reason = lastFailure.map { String(describing: type(of: $0)) } ?? "xSyndicationNoMedia"
+        throw MediaError.webFallbackRequired("X 匿名 Syndication A/B 均未取得公开视频（\(reason)），请使用浏览器回退读取公开页面资源。")
+    }
+
+    static func syndicationURL(postID: String, strategy: XSyndicationRequestStrategy) throws -> URL {
         guard var components = URLComponents(string: "https://cdn.syndication.twimg.com/tweet-result") else {
             throw MediaError.invalidURL("无法创建 X Syndication URL。")
         }
-        components.queryItems = [
-            URLQueryItem(name: "id", value: postID),
-            URLQueryItem(name: "lang", value: "en"),
-            URLQueryItem(name: "features", value: Self.features),
-            URLQueryItem(name: "token", value: token),
-        ]
-        guard let endpoint = components.url else { throw MediaError.invalidURL("无法创建 X Syndication URL。") }
-        let response = try await client.send(
-            HTTPRequest(
-                url: endpoint,
-                headers: ["Accept": "application/json"],
-                purpose: .page,
-                platform: .twitter,
-                maximumBodyBytes: 8 * 1024 * 1024,
-                maximumRedirects: 0,
-                acceptedContentTypes: ["application/json"],
-                trace: NetworkTraceContext(
-                    requestID: requestID,
-                    phase: "x_syndication",
-                    recorder: ParseTraceRecorder(requestID: requestID)
-                )
-            ),
-            retryPolicy: .init(maximumAttempts: 2)
-        )
-        do {
-            let object = try JSONSerialization.jsonObject(with: response.body)
-            guard let payload = object as? [String: Any] else {
-                throw MediaError.parse("X Syndication JSON 顶层结构无效。")
-            }
-            return try Self.map(payload: payload, postID: postID, sourceURL: sourceURL, response: response, requestID: requestID)
-        } catch let error as MediaError {
-            throw error
-        } catch {
-            throw MediaError.parse("X Syndication 返回了损坏的 JSON。")
+        switch strategy {
+        case .minimal:
+            components.queryItems = [
+                URLQueryItem(name: "id", value: postID),
+                URLQueryItem(name: "token", value: "a"),
+                URLQueryItem(name: "lang", value: "en"),
+            ]
+        case .reactTweet:
+            components.queryItems = [
+                URLQueryItem(name: "id", value: postID),
+                URLQueryItem(name: "lang", value: "en"),
+                URLQueryItem(name: "features", value: Self.features),
+                URLQueryItem(name: "token", value: try XSyndicationToken.make(for: postID)),
+            ]
         }
+        guard let endpoint = components.url else { throw MediaError.invalidURL("无法创建 X Syndication URL。") }
+        return endpoint
     }
 
     static func postID(from url: URL) -> String? {
@@ -124,9 +162,15 @@ public struct XVideoProvider: MediaProvider {
     public func parseWebSnapshot(
         html: String,
         sourceURL: URL,
-        resolvedURL: URL
+        resolvedURL: URL,
+        resourceURLs: [URL] = []
     ) throws -> MediaResult {
-        let urls = URLExtractor().extractURLs(from: html).filter { url in
+        let lowerHTML = html.lowercased()
+        if lowerHTML.contains("account is protected") || lowerHTML.contains("log in to x")
+            || lowerHTML.contains("age verification") || lowerHTML.contains("年龄验证") {
+            throw MediaError.parse("该 X 帖子需要登录、年龄验证或属于受保护账号，应用不会绕过访问限制。")
+        }
+        let urls = (resourceURLs + URLExtractor().extractURLs(from: html)).filter { url in
             PlatformRouter.hostMatches(PlatformRouter.normalizedHost(url), roots: ["video.twimg.com"])
                 && ["mp4", "m3u8"].contains(url.pathExtension.lowercased())
         }
@@ -160,10 +204,15 @@ public struct XVideoProvider: MediaProvider {
             contentType: .video,
             title: "X 视频",
             videos: [video],
-            metadata: ["xProvider": "webkit_dom", "xImagesIgnored": "true"],
+            metadata: [
+                "xProvider": "webkit_resource_timing",
+                "xImagesIgnored": "true",
+                "xWebKitUsed": "true",
+                "xWebKitResourceCount": String(unique.count),
+            ],
             debug: MediaDebugInfo(
                 provider: "XVideoProvider",
-                parserPath: "wkwebview.video_element",
+                parserPath: resourceURLs.isEmpty ? "wkwebview.video_element" : "wkwebview.resource_timing",
                 candidateCount: variants.count
             )
         )
@@ -171,7 +220,10 @@ public struct XVideoProvider: MediaProvider {
 
     private static func videoAssets(from payload: [String: Any], postID: String) -> [VideoAsset] {
         var results: [VideoAsset] = []
-        let media = payload["mediaDetails"] as? [Any] ?? payload["media_details"] as? [Any] ?? []
+        let media = payload["mediaDetails"] as? [Any]
+            ?? payload["media_details"] as? [Any]
+            ?? ((payload["extended_entities"] as? [String: Any])?["media"] as? [Any])
+            ?? []
         for (index, raw) in media.enumerated() {
             guard let item = raw as? [String: Any],
                   let type = string(item["type"])?.lowercased(),
@@ -246,7 +298,12 @@ public struct XVideoProvider: MediaProvider {
             let leftPixels = ($0.width ?? 0) * ($0.height ?? 0)
             let rightPixels = ($1.width ?? 0) * ($1.height ?? 0)
             if leftPixels != rightPixels { return leftPixels > rightPixels }
-            return ($0.bitrate ?? 0) > ($1.bitrate ?? 0)
+            switch ($0.bitrate, $1.bitrate) {
+            case let (left?, right?): return left > right
+            case (_?, nil): return true
+            case (nil, _?): return false
+            case (nil, nil): return false
+            }
         }
         for index in mp4.indices { mp4[index].priority = 10 + index }
         return hls + mp4
@@ -311,4 +368,9 @@ public struct XVideoProvider: MediaProvider {
         "tfw_show_gov_verified_badge:on", "tfw_show_business_affiliate_badge:on",
         "tfw_tweet_edit_frontend:on",
     ].joined(separator: ";")
+}
+
+enum XSyndicationRequestStrategy: String, CaseIterable, Sendable {
+    case minimal = "A"
+    case reactTweet = "B"
 }

@@ -149,15 +149,17 @@ func extractsSupportedNoteIDPaths(value: String) {
     ]
     let result = try xhsFixtureResult(try xhsHTML(["note": note]), finalURL: URL(string: "https://www.xiaohongshu.com/explore/wanted")!)
     let fields = result.images[0].candidates.map(\.sourceField)
-    #expect(fields.first == "token.sns-img-bd")
-    #expect(Set(fields).isSuperset(of: ["infoList.WB_PRV", "urlDefault", "urlPre", "url", "token.sns-img-bd", "token.ci-jpeg"]))
-    #expect(Array(fields.prefix(8)) == [
-        "token.sns-img-bd", "token.ci-png", "token.ci-jpeg",
-        "token.sns-img-hw", "token.sns-img-qc", "token.sns-img-al",
-        "token.ci-heic", "token.ci-webp",
+    #expect(fields.first == "identity.notesPrePost.sns-img-bd")
+    #expect(Set(fields).isSuperset(of: ["infoList.WB_PRV", "urlDefault", "urlPre", "url", "identity.notesPrePost.sns-img-bd", "identity.notesPrePost.ci-jpeg"]))
+    #expect(Array(fields.prefix(7)) == [
+        "identity.notesPrePost.sns-img-bd", "identity.notesPrePost.ci-2-w-png",
+        "identity.notesPrePost.ci-png", "identity.notesPrePost.ci-jpeg",
+        "identity.notesPrePost.sns-img-hw", "identity.notesPrePost.sns-img-qc",
+        "identity.notesPrePost.sns-img-al",
     ])
-    #expect(result.images[0].candidateVersion == "5")
+    #expect(result.images[0].candidateVersion == "6")
     #expect(result.images[0].resourcePath == "notes_pre_post/dft")
+    #expect(result.images[0].resourceIdentityClass == .notesPrePost)
     #expect(result.images[0].livePhotoVideoCandidates.count == 1)
     #expect(result.livePhotos.count == 1)
 }
@@ -166,6 +168,7 @@ func extractsSupportedNoteIDPaths(value: String) {
     let mapper = XiaohongshuMapper()
     #expect(mapper.resourceToken(from: URL(string: "https://sns-webpic-qc.xhscdn.com/prefix/oss-sg/notes_pre_post/abc!nd_dft_wlteh_webp_3?x=1#f")!) == "notes_pre_post/abc")
     #expect(mapper.resourceToken(from: URL(string: "https://sns-webpic-qc.xhscdn.com/prefix/notes_pre_post/a%2Fb!webp")!) == "notes_pre_post/a/b")
+    #expect(mapper.resourceToken(from: URL(string: "https://ci.xiaohongshu.com/1040g008317fgs6a6ka5g5pbuvn4venama82r3eo?imageView2/2/w/format/png")!) == "1040g008317fgs6a6ka5g5pbuvn4venama82r3eo")
     #expect(mapper.resourceToken(from: URL(string: "https://sns-webpic-qc.xhscdn.com/arbitrary/path")!) == nil)
     #expect(mapper.resourceToken(from: URL(string: "https://evil.example/notes_pre_post/a")!) == nil)
     #expect(mapper.resourceToken(from: URL(string: "https://sns-webpic-qc.xhscdn.com/notes_pre_post/%2E%2E/secret")!) == nil)
@@ -181,10 +184,89 @@ func extractsSupportedNoteIDPaths(value: String) {
         index: 0,
         referer: URL(string: "https://www.xiaohongshu.com/explore/1")!
     )
-    #expect(asset?.candidates.first?.sourceField == "token.sns-img-bd")
-    #expect(asset?.candidates.firstIndex(where: { $0.sourceField == "infoList.WB_DFT" }) ?? -1 >= 8)
+    #expect(asset?.candidates.first?.sourceField == "identity.notesPrePost.sns-img-bd")
+    #expect(asset?.candidates.firstIndex(where: { $0.sourceField == "infoList.WB_DFT" }) ?? -1 >= 7)
     #expect(asset?.candidates.last?.sourceTrust == .displayUnknown)
     #expect(asset?.candidates.last?.isKnownWatermarkedSource == false)
+}
+
+@Test func direct1040IdentityBeatsUUIDDisplayDerivativeInSameItem() throws {
+    let uuid = "55aecc9b-df03-0ef1-a602-1d126e78035b"
+    let token = "1040g008317fgs6a6ka5g5pbuvn4venama82r3eo"
+    let image: [String: Any] = [
+        "urlDefault": "https://sns-img-al.xhscdn.com/\(uuid)?imageView2/2/w/1080/format/jpg",
+        "infoList": [[
+            "imageScene": "WB_PRV",
+            "url": "https://ci.xiaohongshu.com/\(token)?imageView2/2/w/format/png",
+        ]],
+    ]
+    let asset = try #require(XiaohongshuMapper().imageAsset(
+        from: image, index: 0, referer: URL(string: "https://www.xiaohongshu.com/explore/1")!
+    ))
+    #expect(asset.resourceIdentityClass == .direct1040)
+    #expect(asset.resourcePath == token)
+    #expect(asset.candidates.first?.sourceField == "identity.direct1040.sns-img-bd")
+    #expect(ImageCandidatePolicy.saveable(asset.candidates, platform: .xiaohongshu).allSatisfy {
+        $0.sourceField.contains("identity.direct1040")
+    })
+    #expect(asset.candidates.contains { $0.url.path.contains(uuid) && $0.sourceTrust == .displayUnknown })
+}
+
+@Test func UUIDDisplayDerivativeNeverGeneratesVerifiedOriginal() throws {
+    let uuid = "55aecc9b-df03-0ef1-a602-1d126e78035b"
+    let image: [String: Any] = [
+        "urlDefault": "https://sns-img-al.xhscdn.com/\(uuid)?imageView2/2/w/1080/format/jpg",
+    ]
+    let asset = try #require(XiaohongshuMapper().imageAsset(
+        from: image, index: 0, referer: URL(string: "https://www.xiaohongshu.com/explore/1")!
+    ))
+    #expect(asset.resourceIdentityClass == .uuidDisplayDerivative)
+    #expect(ImageCandidatePolicy.previewable(asset.candidates, platform: .xiaohongshu).count == 1)
+    #expect(ImageCandidatePolicy.saveable(asset.candidates, platform: .xiaohongshu).isEmpty)
+    #expect(!asset.candidates.contains { PlatformRouter.normalizedHost($0.url) == "ci.xiaohongshu.com" })
+}
+
+@Test func legacyDisplayPathIsPreviewOnlyAndDoesNotGuess1040() throws {
+    let image: [String: Any] = [
+        "url": "https://sns-webpic-qc.xhscdn.com/110/0/01e6abcdef.jpg!nd_prv_wlteh_webp_3",
+    ]
+    let asset = try #require(XiaohongshuMapper().imageAsset(
+        from: image, index: 0, referer: URL(string: "https://www.xiaohongshu.com/explore/1")!
+    ))
+    #expect(asset.resourceIdentityClass == .legacyDisplayPath)
+    #expect(asset.resourcePath == "110/0/01e6abcdef.jpg")
+    #expect(ImageCandidatePolicy.saveable(asset.candidates, platform: .xiaohongshu).isEmpty)
+}
+
+@Test func nestedSpectrumIdentityIsCollectedWithinSingleImageItem() throws {
+    let image: [String: Any] = [
+        "urlDefault": "https://sns-webpic-qc.xhscdn.com/display-only.webp",
+        "nested": ["deeper": ["source": "https://sns-img-bd.xhscdn.com/spectrum/1040nested!format_webp"]],
+    ]
+    let asset = try #require(XiaohongshuMapper().imageAsset(
+        from: image, index: 0, referer: URL(string: "https://www.xiaohongshu.com/explore/1")!
+    ))
+    #expect(asset.resourceIdentityClass == .spectrum)
+    #expect(asset.resourcePath == "spectrum/1040nested")
+    #expect(asset.candidates.first?.url.absoluteString == "https://sns-img-bd.xhscdn.com/spectrum/1040nested")
+}
+
+@Test func originalCandidateMatrixUsesIdentityBeforeDomain() throws {
+    let token = "1040g008317fgs6a6ka5g5pbuvn4venama82r3eo"
+    let image: [String: Any] = ["url": "https://ci.xiaohongshu.com/\(token)"]
+    let asset = try #require(XiaohongshuMapper().imageAsset(
+        from: image, index: 0, referer: URL(string: "https://www.xiaohongshu.com/explore/1")!
+    ))
+    let strict = ImageCandidatePolicy.saveable(asset.candidates, platform: .xiaohongshu)
+    #expect(strict.map(\.url.absoluteString) == [
+        "https://sns-img-bd.xhscdn.com/\(token)",
+        "https://ci.xiaohongshu.com/\(token)?imageView2/2/w/format/png",
+        "https://ci.xiaohongshu.com/\(token)?imageView2/format/png",
+        "https://ci.xiaohongshu.com/\(token)?imageView2/format/jpeg",
+        "https://sns-img-hw.xhscdn.com/\(token)",
+        "https://sns-img-qc.xhscdn.com/\(token)",
+        "https://sns-img-al.xhscdn.com/\(token)",
+    ])
 }
 
 @Test func explicitOriginalSceneWithTemplateRemainsStrictlySelectable() throws {
@@ -222,9 +304,10 @@ func extractsSupportedNoteIDPaths(value: String) {
     }
     let attempted = await recorder.sources
     #expect(attempted == [
-        "token.sns-img-bd", "token.ci-png", "token.ci-jpeg",
-        "token.sns-img-hw", "token.sns-img-qc", "token.sns-img-al",
-        "token.ci-heic", "token.ci-webp",
+        "identity.notesPrePost.sns-img-bd", "identity.notesPrePost.ci-2-w-png",
+        "identity.notesPrePost.ci-png", "identity.notesPrePost.ci-jpeg",
+        "identity.notesPrePost.sns-img-hw", "identity.notesPrePost.sns-img-qc",
+        "identity.notesPrePost.sns-img-al",
     ])
     #expect(!attempted.contains("infoList.WB_DFT"))
 }
