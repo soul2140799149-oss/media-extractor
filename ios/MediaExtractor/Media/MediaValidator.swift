@@ -1,10 +1,23 @@
 import Foundation
 import ImageIO
 
+public struct ImageValidationResult: Equatable, Sendable {
+    public var actualUTI: String
+    public var width: Int
+    public var height: Int
+
+    public init(actualUTI: String, width: Int, height: Int) {
+        self.actualUTI = actualUTI
+        self.width = width
+        self.height = height
+    }
+}
+
 public struct MediaValidator: Sendable {
     public init() {}
 
-    public func validateImage(data: Data, contentType: String?) throws {
+    @discardableResult
+    public func validateImage(data: Data, contentType: String?) throws -> ImageValidationResult {
         guard !data.isEmpty else { throw MediaError.mediaValidation("图片响应为空。") }
         if let contentType,
            !contentType.lowercased().hasPrefix("image/"),
@@ -17,10 +30,16 @@ public struct MediaValidator: Sendable {
         }
         guard let source = CGImageSourceCreateWithData(data as CFData, nil),
               CGImageSourceGetCount(source) > 0,
-              CGImageSourceGetType(source) != nil
+              let actualUTI = CGImageSourceGetType(source) as String?,
+              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let width = properties[kCGImagePropertyPixelWidth] as? Int,
+              let height = properties[kCGImagePropertyPixelHeight] as? Int,
+              width > 0,
+              height > 0
         else {
             throw MediaError.mediaValidation("系统无法识别该图片数据。")
         }
+        return ImageValidationResult(actualUTI: actualUTI, width: width, height: height)
     }
 
     public func validateVideoFile(_ fileURL: URL, contentType: String?) throws {

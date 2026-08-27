@@ -50,6 +50,9 @@ public enum CandidateProvenance: String, Codable, Equatable, Sendable {
     case xhsMetaVideo
     case douyinLiveMotion
     case xhsLiveMotion
+    case xHLS
+    case xMP4
+    case xWebKitVideo
 
     public static func infer(sourceField: String) -> CandidateProvenance {
         let field = sourceField.lowercased()

@@ -11,6 +11,27 @@ import Testing
     #expect(LivePhotoPairingMetadata.stillImageTimeKey == "com.apple.quicktime.still-image-time")
 }
 
+@Test func livePhotoTraceDistinguishesFastAndCompatibilityPaths() {
+    let resource = PairedLivePhotoResources(
+        assetIdentifier: "fixture",
+        pairedPhotoURL: URL(fileURLWithPath: "/tmp/photo.jpg"),
+        pairedVideoURL: URL(fileURLWithPath: "/tmp/video.mov"),
+        temporaryDirectory: URL(fileURLWithPath: "/tmp"),
+        trace: [
+            .init(stage: .pairedPhotoMetadataVerified),
+            .init(stage: .fastSmokeTestFailed),
+            .init(stage: .compatibilityTranscodeWritten),
+            .init(stage: .finalSmokeTestPassed, detail: "h264_compatibility"),
+        ]
+    )
+    #expect(resource.trace.map(\.stage) == [
+        .pairedPhotoMetadataVerified,
+        .fastSmokeTestFailed,
+        .compatibilityTranscodeWritten,
+        .finalSmokeTestPassed,
+    ])
+}
+
 @Test func douyinLiveFlagsMapStaticAndAllMotionMirrorsAsOneLogicalAsset() throws {
     let item: [String: Any] = [
         "images": [[

@@ -50,12 +50,15 @@ public actor ImageDownloader {
                     )
                 )
             )
-            try self.validator.validateImage(data: response.body, contentType: response.contentType)
+            let validation = try self.validator.validateImage(data: response.body, contentType: response.contentType)
             return DownloadedImage(
                 data: response.body,
                 contentType: response.contentType,
                 sourceURL: response.finalURL,
-                candidate: candidate
+                candidate: candidate,
+                actualUTI: validation.actualUTI,
+                width: validation.width,
+                height: validation.height
             )
         }
         resolution.attempts = await recorder.snapshot()

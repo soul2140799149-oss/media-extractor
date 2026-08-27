@@ -7,7 +7,7 @@ struct SystemPasteButton: View {
 
     var body: some View {
         ZStack {
-            Label("粘贴并识别", systemImage: "doc.on.clipboard")
+            Label("粘贴并提取", systemImage: "doc.on.clipboard")
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(AppTheme.brandGreen)
                 .allowsHitTesting(false)
@@ -15,7 +15,7 @@ struct SystemPasteButton: View {
                 .opacity(0.011)
         }
         .frame(minWidth: 110, minHeight: 40)
-        .accessibilityLabel("粘贴并识别")
+        .accessibilityLabel("粘贴并提取")
     }
 }
 

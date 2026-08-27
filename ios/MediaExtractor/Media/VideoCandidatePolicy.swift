@@ -14,7 +14,9 @@ public enum VideoCandidatePolicy {
             guard provenance != .douyinDownloadAddr,
                   provenance != .xhsOGVideo,
                   provenance != .xhsMetaVideo,
-                  provenance != .douyinWebKitVideoElement
+                  provenance != .douyinWebKitVideoElement,
+                  provenance != .xHLS,
+                  candidate.progressive != false
             else { return false }
             return candidate.sourceTrust == .originalStrong || candidate.sourceTrust == .originalProbable
         }

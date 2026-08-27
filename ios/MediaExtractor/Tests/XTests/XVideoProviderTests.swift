@@ -1,0 +1,152 @@
+import Foundation
+import Testing
+@testable import MediaExtractorKit
+
+private actor XFixtureTransport: HTTPTransport {
+    let payload: Data
+    private(set) var requests: [URLRequest] = []
+
+    init(_ object: Any) throws {
+        payload = try JSONSerialization.data(withJSONObject: object)
+    }
+
+    func data(for request: URLRequest, maximumBytes: Int) async throws -> (Data, HTTPURLResponse) {
+        requests.append(request)
+        return (
+            payload,
+            HTTPURLResponse(
+                url: request.url!, statusCode: 200, httpVersion: "HTTP/1.1",
+                headerFields: ["Content-Type": "application/json"]
+            )!
+        )
+    }
+
+    func download(
+        for request: URLRequest,
+        maximumBytes: Int,
+        progress: @escaping @Sendable (Int64, Int64?) -> Void
+    ) async throws -> (URL, HTTPURLResponse) {
+        throw NetworkError.invalidResponse
+    }
+}
+
+@Test func syndicationTokenMatchesJavaScriptNumberSemantics() throws {
+    let fixtures = [
+        ("20", "6dq1a2xwd93"),
+        ("123456789012345678", "arumtis9w99"),
+        ("1738228743961026705", "47ot1f634pn"),
+        ("18446744073709551615", "18ps5lqos4lc"),
+        ("9999999999999999999999999999999999999999", "3y3tcpnza16"),
+    ]
+    for fixture in fixtures {
+        #expect(try XSyndicationToken.make(for: fixture.0) == fixture.1)
+    }
+}
+
+@Test(arguments: [
+    "https://x.com/user/status/1841206275088290279?s=20",
+    "https://twitter.com/user/status/1841206275088290279",
+    "https://mobile.twitter.com/user/status/1841206275088290279",
+    "https://x.com/i/web/status/1841206275088290279",
+])
+func parsesEverySupportedXStatusPath(value: String) {
+    let url = URL(string: value)!
+    #expect(URLSafetyPolicy.isTwitterStatusURL(url))
+    #expect(XVideoProvider.postID(from: url) == "1841206275088290279")
+}
+
+@Test func syndicationMapsTargetVideosOnlyWithHLSPreviewAndDescendingMP4Save() throws {
+    let payload: [String: Any] = [
+        "id_str": "1841206275088290279",
+        "text": "target post",
+        "user": ["name": "Author"],
+        "mediaDetails": [
+            [
+                "id_str": "video-1", "type": "video",
+                "media_url_https": "https://pbs.twimg.com/poster.jpg",
+                "video_info": ["duration_millis": 2_000, "variants": [
+                    ["content_type": "video/mp4", "bitrate": 256_000, "url": "https://video.twimg.com/480x270/a.mp4"],
+                    ["content_type": "application/x-mpegURL", "url": "https://video.twimg.com/a.m3u8"],
+                    ["content_type": "video/mp4", "bitrate": 2_176_000, "url": "https://video.twimg.com/1280x720/b.mp4"],
+                ]],
+            ],
+            ["id_str": "photo-1", "type": "photo", "media_url_https": "https://pbs.twimg.com/photo.jpg"],
+            [
+                "id_str": "gif-1", "type": "animated_gif",
+                "video_info": ["variants": [
+                    ["content_type": "video/mp4", "url": "https://video.twimg.com/640x360/loop.mp4"],
+                ]],
+            ],
+        ],
+        "quoted_tweet": [
+            "mediaDetails": [[
+                "id_str": "quoted-video", "type": "video",
+                "video_info": ["variants": [[
+                    "content_type": "video/mp4", "url": "https://video.twimg.com/quoted.mp4",
+                ]]],
+            ]],
+        ],
+    ]
+    let source = URL(string: "https://x.com/user/status/1841206275088290279")!
+    let response = HTTPResponse(finalURL: source, statusCode: 200, headers: [:], body: Data())
+    let result = try XVideoProvider.map(
+        payload: payload, postID: "1841206275088290279", sourceURL: source,
+        response: response, requestID: "fixture"
+    )
+    #expect(result.videos.count == 2)
+    #expect(result.metadata["xVideoSourceGroup"] == "target")
+    #expect(result.videos[0].variants.first?.provenance == .xHLS)
+    #expect(result.videos[0].downloadVariants.map(\.bitrate) == [2_176_000, 256_000])
+    #expect(result.videos.allSatisfy { !$0.variants.contains { $0.url.lastPathComponent == "quoted.mp4" } })
+    #expect(result.images.isEmpty)
+}
+
+@Test func quotedTweetIsUsedOnlyWhenTargetHasNoVideo() throws {
+    let payload: [String: Any] = [
+        "text": "target with photo",
+        "mediaDetails": [["type": "photo", "media_url_https": "https://pbs.twimg.com/photo.jpg"]],
+        "quoted_tweet": [
+            "mediaDetails": [[
+                "id_str": "quoted-video", "type": "video",
+                "video_info": ["variants": [[
+                    "content_type": "video/mp4", "url": "https://video.twimg.com/640x360/quoted.mp4",
+                ]]],
+            ]],
+        ],
+    ]
+    let source = URL(string: "https://x.com/i/web/status/1")!
+    let result = try XVideoProvider.map(
+        payload: payload, postID: "1", sourceURL: source,
+        response: HTTPResponse(finalURL: source, statusCode: 200, headers: [:], body: Data()),
+        requestID: "fixture"
+    )
+    #expect(result.videos.count == 1)
+    #expect(result.metadata["xVideoSourceGroup"] == "quoted")
+}
+
+@Test func providerRequestsOfficialSyndicationWithComputedToken() async throws {
+    let payload: [String: Any] = [
+        "text": "fixture",
+        "mediaDetails": [[
+            "type": "video",
+            "video_info": ["variants": [[
+                "content_type": "video/mp4", "url": "https://video.twimg.com/640x360/a.mp4",
+            ]]],
+        ]],
+    ]
+    let transport = try XFixtureTransport(payload)
+    let provider = XVideoProvider(client: HTTPClient(
+        transport: transport,
+        retryPolicy: .init(maximumAttempts: 1, baseDelay: 0)
+    ))
+    let source = URL(string: "https://x.com/user/status/1964084223871971826")!
+    let result = try await provider.parse(sourceText: source.absoluteString, sourceURL: source)
+    #expect(result.videos.count == 1)
+    let requests = await transport.requests
+    let request = try #require(requests.first)
+    #expect(request.url?.host == "cdn.syndication.twimg.com")
+    let query = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems ?? []
+    #expect(query.first { $0.name == "id" }?.value == "1964084223871971826")
+    #expect(query.first { $0.name == "token" }?.value == "4recoxg3yfh")
+    #expect(query.first { $0.name == "features" }?.value?.contains("tfw_tweet_edit_backend:on") == true)
+}

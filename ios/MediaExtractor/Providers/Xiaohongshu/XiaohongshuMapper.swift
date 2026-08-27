@@ -1,7 +1,7 @@
 import Foundation
 
 struct XiaohongshuMapper {
-    static let candidateSelectionVersion = 4
+    static let candidateSelectionVersion = 5
     private static let resourceRoots: Set<String> = [
         "notes_pre_post", "note_pre_post_uhdr", "notes_uhdr", "spectrum",
     ]
@@ -294,6 +294,7 @@ struct XiaohongshuMapper {
             candidates: combined,
             livePhotoVideoCandidates: ProviderParsing.rankVideoVariants(live),
             sourceArray: "note.imageList",
+            resourcePath: resourcePath,
             candidateVersion: String(Self.candidateSelectionVersion)
         )
     }
@@ -470,18 +471,14 @@ struct XiaohongshuMapper {
     private func tokenCandidates(_ token: String) -> [(name: String, url: URL)] {
         guard safeToken(token) else { return [] }
         return [
+            ("token.sns-img-bd", URL(string: "https://sns-img-bd.xhscdn.com/\(token)")!),
             ("token.ci-png", URL(string: "https://ci.xiaohongshu.com/\(token)?imageView2/format/png")!),
             ("token.ci-jpeg", URL(string: "https://ci.xiaohongshu.com/\(token)?imageView2/format/jpeg")!),
-            ("token.ci-original", URL(string: "https://ci.xiaohongshu.com/\(token)")!),
-            ("token.sns-img-bd", URL(string: "https://sns-img-bd.xhscdn.com/\(token)")!),
             ("token.sns-img-hw", URL(string: "https://sns-img-hw.xhscdn.com/\(token)")!),
             ("token.sns-img-qc", URL(string: "https://sns-img-qc.xhscdn.com/\(token)")!),
             ("token.sns-img-al", URL(string: "https://sns-img-al.xhscdn.com/\(token)")!),
-            ("token.sns-img-bd-jpg", URL(string: "https://sns-img-bd.xhscdn.com/\(token)?imageView2/2/w/0/format/jpg")!),
-            ("token.sns-img-hw-jpg", URL(string: "https://sns-img-hw.xhscdn.com/\(token)?imageView2/2/w/0/format/jpg")!),
-            ("token.sns-img-qc-jpg", URL(string: "https://sns-img-qc.xhscdn.com/\(token)?imageView2/2/w/0/format/jpg")!),
-            ("token.sns-img-al-jpg", URL(string: "https://sns-img-al.xhscdn.com/\(token)?imageView2/2/w/0/format/jpg")!),
             ("token.ci-heic", URL(string: "https://ci.xiaohongshu.com/\(token)?imageView2/format/heic")!),
+            ("token.ci-webp", URL(string: "https://ci.xiaohongshu.com/\(token)?imageView2/format/webp")!),
         ]
     }
 

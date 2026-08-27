@@ -47,9 +47,7 @@ public final class WebViewSession: NSObject, ObservableObject, WKNavigationDeleg
             throw MediaError.parse("无法读取当前 WebView 页面 DOM。")
         }
         let cookies = await webView.configuration.websiteDataStore.httpCookieStore.allCookies()
-        let stateValue = try? await webView.evaluateJavaScript(
-            "typeof window.__INITIAL_STATE__ === 'undefined' ? null : JSON.stringify(window.__INITIAL_STATE__)"
-        )
+        let stateValue = try? await webView.evaluateJavaScript(XHSStateSerializationScript.source)
         return WebPageSnapshot(
             sourceURL: sourceURL,
             resolvedURL: resolvedURL,

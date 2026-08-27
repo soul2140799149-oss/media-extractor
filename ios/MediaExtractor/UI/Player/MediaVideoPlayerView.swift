@@ -5,7 +5,8 @@ struct MediaVideoPlayerView: View {
     @ObservedObject var model: ExtractorViewModel
 
     var body: some View {
-        if let result = model.result, let video = result.videos.first {
+        if let result = model.result, result.videos.indices.contains(model.selectedVideoAssetIndex) {
+            let video = result.videos[model.selectedVideoAssetIndex]
             VStack(alignment: .leading, spacing: 16) {
                 HStack(alignment: .top, spacing: 12) {
                     Text(result.title.isEmpty ? "视频结果" : result.title)
@@ -20,6 +21,30 @@ struct MediaVideoPlayerView: View {
                         .padding(.vertical, 6)
                         .background(AppTheme.secondaryGreen)
                         .clipShape(Capsule())
+                }
+
+                if result.videos.count > 1 {
+                    HStack {
+                        Text("视频")
+                            .font(.subheadline)
+                            .foregroundStyle(AppTheme.secondaryText)
+                        Spacer()
+                        Picker("视频", selection: Binding(
+                            get: { model.selectedVideoAssetIndex },
+                            set: { model.selectVideoAsset($0) }
+                        )) {
+                            ForEach(Array(result.videos.enumerated()), id: \.element.id) { index, _ in
+                                Text("视频 \(index + 1) / \(result.videos.count)").tag(index)
+                            }
+                        }
+                        .labelsHidden()
+                        .pickerStyle(.menu)
+                        .tint(AppTheme.brandGreen)
+                    }
+                    .padding(.horizontal, 15)
+                    .frame(minHeight: 50)
+                    .background(AppTheme.insetBackground)
+                    .clipShape(RoundedRectangle(cornerRadius: AppTheme.insetRadius, style: .continuous))
                 }
 
                 if let player = model.player {

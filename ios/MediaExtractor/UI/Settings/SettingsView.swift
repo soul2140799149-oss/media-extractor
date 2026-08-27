@@ -12,15 +12,15 @@ struct SettingsView: View {
             List {
                 Section("应用") {
                     LabeledContent("版本", value: "v\(appVersion)")
-                    LabeledContent("支持平台", value: "抖音、小红书")
+                    LabeledContent("支持平台", value: "抖音、小红书、X 视频")
                     LabeledContent("运行方式", value: "iPhone 本机")
                 }
 
                 Section {
-                    Toggle("打开 App 时读取剪贴板", isOn: $autoClipboardRead)
+                    Toggle("自动读取并提取剪贴板链接", isOn: $autoClipboardRead)
                         .tint(AppTheme.brandGreen)
                 } footer: {
-                    Text("检测到抖音或小红书分享内容时自动填入输入框。iOS 可能在首次读取其它 App 的剪贴板时请求授权。")
+                    Text("检测到受支持的分享链接后会自动开始提取；当前任务忙碌时只保留最后一个链接。iOS 可能在首次读取其它 App 的剪贴板时请求授权。")
                 }
 
                 Section {

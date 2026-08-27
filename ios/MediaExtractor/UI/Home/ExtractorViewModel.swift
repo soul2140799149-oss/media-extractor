@@ -21,6 +21,7 @@ final class ExtractorViewModel: ObservableObject {
     @Published private(set) var previewErrorMessage: String?
     @Published private(set) var selectedImageIndex = 0
     @Published private(set) var selectedVideoVariantIndex = 0
+    @Published private(set) var selectedVideoAssetIndex = 0
     @Published private(set) var player: AVPlayer?
     @Published private(set) var downloadProgress: DownloadProgress?
     @Published private(set) var toastMessage: String?
@@ -38,6 +39,7 @@ final class ExtractorViewModel: ObservableObject {
     private var extractionStartedAt: Date?
     private var operationGeneration = UUID()
     private var clipboardIngestor = ClipboardIngestor()
+    private var pendingClipboardItem: ClipboardExtractionItem?
     private var successfulPreviewIndices: Set<Int> = []
     private var failedPreviewIndices: Set<Int> = []
     private(set) var fallbackURL: URL?
@@ -91,24 +93,33 @@ final class ExtractorViewModel: ObservableObject {
         detectPlatform()
     }
 
-    func checkClipboard(autoEnabled: Bool) {
+    func checkClipboard(autoEnabled: Bool, isEditorFocused: Bool = false) {
         let outcome = clipboardIngestor.inspect(
             SystemPasteboardProvider(),
             autoReadEnabled: autoEnabled,
             isBusy: isLoading,
-            currentText: sourceText
+            currentText: sourceText,
+            isEditorFocused: isEditorFocused
         )
-        if case let .autoFill(text) = outcome {
-            sourceText = text
+        switch outcome {
+        case let .autoExtract(item):
+            clipboardIngestor.markAutoAttempt(item)
+            sourceText = item.sourceText
             detectPlatform()
-            showToast("已从剪贴板识别分享内容")
+            showToast("已从剪贴板识别链接并开始提取")
+            startExtraction()
+        case let .queued(item):
+            pendingClipboardItem = item
+            showToast("已记录新的剪贴板链接，将在当前任务结束后提取")
+        default:
+            break
         }
     }
 
     func applyExplicitPaste(_ text: String) {
-        guard !isLoading else { return }
         sourceText = text
         detectPlatform()
+        startExtraction()
     }
 
     func clearSource() {
@@ -149,6 +160,7 @@ final class ExtractorViewModel: ObservableObject {
         phaseText = "已取消"
         statusMessage = "任务已取消"
         showToast("任务已取消")
+        startPendingClipboardIfNeeded()
     }
 
     private func performExtraction(generation: UUID) async {
@@ -177,6 +189,7 @@ final class ExtractorViewModel: ObservableObject {
             result = parsed
             selectedImageIndex = 0
             selectedVideoVariantIndex = 0
+            selectedVideoAssetIndex = 0
             phaseText = "解析完成"
             statusMessage = "解析完成"
             preparePlayer()
@@ -195,6 +208,7 @@ final class ExtractorViewModel: ObservableObject {
         stopElapsedTimer()
         isLoading = false
         activeOperation = nil
+        startPendingClipboardIfNeeded()
     }
 
     func applyWebSnapshot(_ snapshot: WebPageSnapshot) {
@@ -205,6 +219,7 @@ final class ExtractorViewModel: ObservableObject {
             result = try environment.parseWebSnapshot(snapshot, platform: platform)
             selectedImageIndex = 0
             selectedVideoVariantIndex = 0
+            selectedVideoAssetIndex = 0
             resetPreviewState()
             errorMessage = nil
             phaseText = "浏览器解析完成"
@@ -231,6 +246,7 @@ final class ExtractorViewModel: ObservableObject {
         let generation = operationGeneration
         let index = selectedImageIndex
         let asset = result.images[index]
+        setImageResolutionState(.resolving, at: index)
         previewLoadingIndex = index
         defer {
             if previewLoadingIndex == index { previewLoadingIndex = nil }
@@ -252,7 +268,10 @@ final class ExtractorViewModel: ObservableObject {
                     platform: result.platform,
                     requestID: result.debug.requestID
                 )
-                await imageResolutionCache.insert(resolution.value, for: asset)
+                if result.platform != .xiaohongshu
+                    || !ImageCandidatePolicy.saveable([resolution.value.candidate], platform: result.platform).isEmpty {
+                    await imageResolutionCache.insert(resolution.value, for: asset)
+                }
             }
             try Task.checkCancellation()
             guard generation == operationGeneration, index == selectedImageIndex else { return }
@@ -262,6 +281,10 @@ final class ExtractorViewModel: ObservableObject {
             }
             successfulPreviewIndices.insert(index)
             failedPreviewIndices.remove(index)
+            let isResolvedOriginal = !ImageCandidatePolicy.saveable(
+                [resolution.value.candidate], platform: result.platform
+            ).isEmpty
+            setImageResolutionState(isResolvedOriginal ? .resolvedOriginal : .previewOnly, at: index)
             updateDebugCandidate(
                 resolution.candidate.sourceField,
                 failures: resolution.failures,
@@ -273,6 +296,7 @@ final class ExtractorViewModel: ObservableObject {
                 failedPreviewIndices.insert(index)
                 successfulPreviewIndices.remove(index)
                 previewErrorMessage = "预览载入失败：" + userFacingMessage(for: error)
+                setImageResolutionState(.failed, at: index)
             }
         }
         previewSuccessCount = successfulPreviewIndices.count
@@ -305,6 +329,7 @@ final class ExtractorViewModel: ObservableObject {
             errorMessage = nil
             phaseText = "正在保存图片"
             statusMessage = "正在保存第 \(selectedImageIndex + 1) 张图片"
+            setImageResolutionState(.resolving, at: selectedImageIndex)
             do {
                 if let livePhoto = result.livePhotos.first(where: { $0.imageIndex == self.selectedImageIndex }) {
                     try await saveLivePhotoAsset(
@@ -340,12 +365,14 @@ final class ExtractorViewModel: ObservableObject {
                 }
                 try await environment.photoSaver.saveImage(downloaded, index: selectedImageIndex)
                 guard generation == operationGeneration else { return }
+                setImageResolutionState(.resolvedOriginal, at: selectedImageIndex)
                 phaseText = "保存完成"
                 statusMessage = "图片已由 PhotoKit 确认保存"
                 showToast("图片 \(selectedImageIndex + 1) 已保存")
             } catch {
                 guard generation == operationGeneration else { return }
                 errorMessage = "图片保存失败：" + userFacingMessage(for: error)
+                setImageResolutionState(.failed, at: selectedImageIndex)
                 phaseText = "保存失败"
                 statusMessage = "图片保存失败"
             }
@@ -370,6 +397,7 @@ final class ExtractorViewModel: ObservableObject {
             for (index, asset) in result.images.enumerated() {
                 if Task.isCancelled { break }
                 statusMessage = "正在保存第 \(index + 1) / \(result.images.count) 张"
+                setImageResolutionState(.resolving, at: index)
                 do {
                     if let livePhoto = result.livePhotos.first(where: { $0.imageIndex == index }) {
                         try await saveLivePhotoAsset(livePhoto, result: result, imageIndex: index)
@@ -391,8 +419,10 @@ final class ExtractorViewModel: ObservableObject {
                         await imageResolutionCache.insert(downloaded, for: asset)
                     }
                     try await environment.photoSaver.saveImage(downloaded, index: index)
+                    setImageResolutionState(.resolvedOriginal, at: index)
                     successes += 1
                 } catch {
+                    setImageResolutionState(.failed, at: index)
                     failures.append(.init(index: index, identifier: asset.id, message: userFacingMessage(for: error)))
                 }
             }
@@ -412,13 +442,22 @@ final class ExtractorViewModel: ObservableObject {
     }
 
     func selectVideoVariant(_ index: Int) {
-        guard let variants = result?.videos.first?.variants, variants.indices.contains(index) else { return }
+        guard let video = selectedVideoAsset,
+              video.variants.indices.contains(index) else { return }
         selectedVideoVariantIndex = index
         preparePlayer()
     }
 
+    func selectVideoAsset(_ index: Int) {
+        guard let videos = result?.videos, videos.indices.contains(index) else { return }
+        player?.pause()
+        selectedVideoAssetIndex = index
+        selectedVideoVariantIndex = 0
+        preparePlayer()
+    }
+
     func preparePlayer() {
-        guard let variants = result?.videos.first?.variants, variants.indices.contains(selectedVideoVariantIndex) else {
+        guard let variants = selectedVideoAsset?.variants, variants.indices.contains(selectedVideoVariantIndex) else {
             player = nil
             return
         }
@@ -436,7 +475,7 @@ final class ExtractorViewModel: ObservableObject {
     }
 
     func copySelectedVideoURL() {
-        guard let variants = result?.videos.first?.variants,
+        guard let variants = selectedVideoAsset?.variants,
               variants.indices.contains(selectedVideoVariantIndex)
         else { return }
         UIPasteboard.general.string = variants[selectedVideoVariantIndex].url.absoluteString
@@ -448,7 +487,7 @@ final class ExtractorViewModel: ObservableObject {
         let generation = UUID()
         operationGeneration = generation
         activeOperation = Task { @MainActor [weak self] in
-            guard let self, let result, let video = result.videos.first else { return }
+            guard let self, let result, let video = selectedVideoAsset else { return }
             isLoading = true
             errorMessage = nil
             phaseText = "正在下载视频"
@@ -468,14 +507,16 @@ final class ExtractorViewModel: ObservableObject {
                 let extractor = environment.extractor
                 let refreshSource = sourceText
                 let refreshRequestID = result.debug.requestID
+                let refreshVideoIndex = selectedVideoAssetIndex
                 let refresh: (@Sendable () async throws -> [VideoVariant])?
-                if result.platform == .douyin || result.platform == .xiaohongshu {
+                if result.platform == .douyin || result.platform == .xiaohongshu || result.platform == .twitter {
                     refresh = {
                         let refreshed = try await extractor.extract(
                             from: refreshSource,
                             requestID: refreshRequestID
                         )
-                        guard let refreshedVideo = refreshed.videos.first else { return [] }
+                        guard refreshed.videos.indices.contains(refreshVideoIndex) else { return [] }
+                        let refreshedVideo = refreshed.videos[refreshVideoIndex]
                         if refreshedVideo.downloadVariants.isEmpty {
                             return refreshedVideo.variants
                         }
@@ -593,11 +634,13 @@ final class ExtractorViewModel: ObservableObject {
         elapsedSeconds = 0
         selectedImageIndex = 0
         selectedVideoVariantIndex = 0
+        selectedVideoAssetIndex = 0
         player = nil
         downloadProgress = nil
         toastMessage = nil
         fallbackURL = nil
         showsWebFallback = false
+        pendingClipboardItem = nil
         resetPreviewState()
         Task { await imageResolutionCache.removeAll() }
     }
@@ -691,6 +734,26 @@ final class ExtractorViewModel: ObservableObject {
         }
         if metadataRefreshed { current.debug.fallbackReason = "metadata_refreshed_once" }
         result = current
+    }
+
+    private var selectedVideoAsset: VideoAsset? {
+        guard let videos = result?.videos, videos.indices.contains(selectedVideoAssetIndex) else { return nil }
+        return videos[selectedVideoAssetIndex]
+    }
+
+    private func setImageResolutionState(_ state: ImageAssetResolutionState, at index: Int) {
+        guard var current = result, current.images.indices.contains(index) else { return }
+        current.images[index].resolutionState = state
+        result = current
+    }
+
+    private func startPendingClipboardIfNeeded() {
+        guard !isLoading, let item = pendingClipboardItem else { return }
+        pendingClipboardItem = nil
+        clipboardIngestor.markAutoAttempt(item)
+        sourceText = item.sourceText
+        detectPlatform()
+        startExtraction()
     }
 }
 

@@ -4,7 +4,10 @@ import Testing
 
 @Test func validatesDecodablePNGAndRejectsHTMLImage() throws {
     let png = Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=")!
-    try MediaValidator().validateImage(data: png, contentType: "image/png")
+    let result = try MediaValidator().validateImage(data: png, contentType: "image/png")
+    #expect(result.width == 1)
+    #expect(result.height == 1)
+    #expect(result.actualUTI == "public.png")
     try MediaValidator().validateImage(data: png, contentType: "application/octet-stream")
     #expect(throws: MediaError.self) {
         try MediaValidator().validateImage(data: Data("<html>captcha</html>".utf8), contentType: "image/jpeg")

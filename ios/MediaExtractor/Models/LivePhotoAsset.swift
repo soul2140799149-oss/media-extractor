@@ -42,17 +42,41 @@ public struct PairedLivePhotoResources: Equatable, Sendable {
     public var pairedPhotoURL: URL
     public var pairedVideoURL: URL
     public var temporaryDirectory: URL
+    public var trace: [LivePhotoStageTrace]
 
     public init(
         assetIdentifier: String,
         pairedPhotoURL: URL,
         pairedVideoURL: URL,
-        temporaryDirectory: URL
+        temporaryDirectory: URL,
+        trace: [LivePhotoStageTrace] = []
     ) {
         self.assetIdentifier = assetIdentifier
         self.pairedPhotoURL = pairedPhotoURL
         self.pairedVideoURL = pairedVideoURL
         self.temporaryDirectory = temporaryDirectory
+        self.trace = trace
+    }
+}
+
+public enum LivePhotoAssemblyStage: String, Codable, Equatable, Sendable {
+    case pairedPhotoWritten
+    case pairedPhotoMetadataVerified
+    case passthroughVideoWritten
+    case pairedVideoMetadataVerified
+    case fastSmokeTestFailed
+    case compatibilityTranscodeWritten
+    case compatibilityVideoPaired
+    case finalSmokeTestPassed
+}
+
+public struct LivePhotoStageTrace: Codable, Equatable, Sendable {
+    public var stage: LivePhotoAssemblyStage
+    public var detail: String
+
+    public init(stage: LivePhotoAssemblyStage, detail: String = "") {
+        self.stage = stage
+        self.detail = detail
     }
 }
 

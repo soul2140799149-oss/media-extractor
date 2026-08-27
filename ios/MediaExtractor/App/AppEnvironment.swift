@@ -11,15 +11,18 @@ public final class AppEnvironment: ObservableObject {
     public let livePhotoAssembler: AppleLivePhotoAssembler
     public let douyinProvider: DouyinProvider
     public let xiaohongshuProvider: XiaohongshuProvider
+    public let xVideoProvider: XVideoProvider
 
     public init() {
         let client = HTTPClient()
         let douyin = DouyinProvider(client: client)
         let xiaohongshu = XiaohongshuProvider(client: client)
+        let xVideo = XVideoProvider(client: client)
         self.httpClient = client
         self.douyinProvider = douyin
         self.xiaohongshuProvider = xiaohongshu
-        self.extractor = MediaExtractor(registry: ParserRegistry(providers: [douyin, xiaohongshu]))
+        self.xVideoProvider = xVideo
+        self.extractor = MediaExtractor(registry: ParserRegistry(providers: [douyin, xiaohongshu, xVideo]))
         self.imageDownloader = ImageDownloader(client: client)
         self.videoDownloader = VideoDownloader(client: client)
         self.photoSaver = PhotoLibrarySaver()

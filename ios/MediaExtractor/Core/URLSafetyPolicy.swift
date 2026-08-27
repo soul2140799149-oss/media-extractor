@@ -16,6 +16,7 @@ public struct URLSafetyPolicy: Sendable {
         .xiaohongshu: ["xhscdn.com", "rednotecdn.com", "xiaohongshu.com"],
         .twitter: ["video.twimg.com", "pbs.twimg.com"],
     ]
+    public static let twitterAPIHosts: Set<String> = ["cdn.syndication.twimg.com"]
 
     private let router: PlatformRouter
 
@@ -44,6 +45,14 @@ public struct URLSafetyPolicy: Sendable {
 
         let host = PlatformRouter.normalizedHost(input)
         if purpose == .page {
+            if platform == .twitter,
+               Self.twitterAPIHosts.contains(host),
+               components.path == "/tweet-result" {
+                components.scheme = scheme
+                components.fragment = nil
+                guard let clean = components.url else { throw MediaError.invalidURL("X Syndication URL 无效。") }
+                return clean
+            }
             let identified = try router.identify(input)
             if let platform, identified != platform {
                 throw MediaError.redirectFailed("分享链接跳转到了其他平台或非预期域名。")
@@ -112,10 +121,15 @@ public struct URLSafetyPolicy: Sendable {
 
     public static func isTwitterStatusURL(_ url: URL) -> Bool {
         let parts = url.path.split(separator: "/", omittingEmptySubsequences: true)
-        return parts.count >= 3
-            && parts[1].lowercased() == "status"
-            && !parts[0].isEmpty
-            && parts[2].allSatisfy { $0.isNumber }
+        if parts.count >= 3,
+           parts[1].lowercased() == "status",
+           !parts[0].isEmpty,
+           parts[2].allSatisfy({ $0.isNumber }) { return true }
+        return parts.count >= 4
+            && parts[0].lowercased() == "i"
+            && parts[1].lowercased() == "web"
+            && parts[2].lowercased() == "status"
+            && parts[3].allSatisfy { $0.isNumber }
     }
 
     private static func carryXiaohongshuSecurityToken(from source: URL, to target: URL) -> URL {

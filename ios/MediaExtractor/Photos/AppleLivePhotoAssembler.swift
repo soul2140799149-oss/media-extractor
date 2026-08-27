@@ -5,7 +5,7 @@ import ImageIO
 import UniformTypeIdentifiers
 
 public actor AppleLivePhotoAssembler {
-    public static let version = 1
+    public static let version = 2
 
     public init() {}
 
@@ -18,6 +18,7 @@ public actor AppleLivePhotoAssembler {
             .appendingPathComponent("MediaExtractorLivePhoto", isDirectory: true)
             .appendingPathComponent(UUID().uuidString, isDirectory: true)
         do {
+            var trace: [LivePhotoStageTrace] = []
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             let pairedPhotoURL = directory.appendingPathComponent("paired.jpg")
             let pairedVideoURL = directory.appendingPathComponent("paired.mov")
@@ -26,21 +27,51 @@ public actor AppleLivePhotoAssembler {
                 assetIdentifier: metadata.assetIdentifier,
                 destination: pairedPhotoURL
             )
+            trace.append(.init(stage: .pairedPhotoWritten))
+            guard try Self.readPairedPhotoIdentifier(from: pairedPhotoURL) == metadata.assetIdentifier else {
+                throw MediaError.livePhotoAssemblyFailed("静态图片 MakerApple 17 配对标识回读不一致。")
+            }
+            trace.append(.init(stage: .pairedPhotoMetadataVerified))
             try await Self.writePairedVideo(
                 source: motionVideo.fileURL,
                 assetIdentifier: metadata.assetIdentifier,
                 stillImageTimeFraction: metadata.stillImageTimeFraction,
                 destination: pairedVideoURL
             )
-            let resources = PairedLivePhotoResources(
+            trace.append(.init(stage: .passthroughVideoWritten))
+            try await Self.verifyPairedVideo(
+                pairedVideoURL,
+                assetIdentifier: metadata.assetIdentifier
+            )
+            trace.append(.init(stage: .pairedVideoMetadataVerified))
+            var resources = PairedLivePhotoResources(
                 assetIdentifier: metadata.assetIdentifier,
                 pairedPhotoURL: pairedPhotoURL,
                 pairedVideoURL: pairedVideoURL,
-                temporaryDirectory: directory
+                temporaryDirectory: directory,
+                trace: trace
             )
-            guard await smokeTest(resources) else {
-                throw MediaError.livePhotoAssemblyFailed("PhotoKit 未能从配对文件生成 PHLivePhoto。")
+            if await smokeTest(resources) {
+                resources.trace.append(.init(stage: .finalSmokeTestPassed, detail: "passthrough"))
+                return resources
             }
+            resources.trace.append(.init(stage: .fastSmokeTestFailed))
+            let compatibilityURL = directory.appendingPathComponent("compatibility-h264.mov")
+            try await Self.transcodeCompatibilityVideo(source: motionVideo.fileURL, destination: compatibilityURL)
+            resources.trace.append(.init(stage: .compatibilityTranscodeWritten))
+            try FileManager.default.removeItem(at: pairedVideoURL)
+            try await Self.writePairedVideo(
+                source: compatibilityURL,
+                assetIdentifier: metadata.assetIdentifier,
+                stillImageTimeFraction: metadata.stillImageTimeFraction,
+                destination: pairedVideoURL
+            )
+            try await Self.verifyPairedVideo(pairedVideoURL, assetIdentifier: metadata.assetIdentifier)
+            resources.trace.append(.init(stage: .compatibilityVideoPaired))
+            guard await smokeTest(resources) else {
+                throw MediaError.livePhotoAssemblyFailed("H.264 兼容重试后，PhotoKit 仍未能生成 PHLivePhoto。")
+            }
+            resources.trace.append(.init(stage: .finalSmokeTestPassed, detail: "h264_compatibility"))
             return resources
         } catch {
             try? FileManager.default.removeItem(at: directory)
@@ -93,6 +124,14 @@ public actor AppleLivePhotoAssembler {
         }
     }
 
+    private static func readPairedPhotoIdentifier(from url: URL) throws -> String? {
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [String: Any],
+              let makerApple = properties[kCGImagePropertyMakerAppleDictionary as String] as? [String: Any]
+        else { throw MediaError.livePhotoAssemblyFailed("无法回读静态图片配对元数据。") }
+        return makerApple[LivePhotoPairingMetadata.imageAssetIdentifierKey] as? String
+    }
+
     private static func writePairedVideo(
         source: URL,
         assetIdentifier: String,
@@ -107,6 +146,42 @@ public actor AppleLivePhotoAssembler {
         )
         try await withCheckedThrowingContinuation { continuation in
             writer.start { result in continuation.resume(with: result) }
+        }
+    }
+
+    private static func verifyPairedVideo(_ url: URL, assetIdentifier: String) async throws {
+        let asset = AVURLAsset(url: url)
+        let metadata = try await asset.load(.metadata)
+        let identifier = metadata.first { item in
+            item.identifier?.rawValue.hasSuffix(LivePhotoPairingMetadata.videoContentIdentifierKey) == true
+        }
+        let value = try await identifier?.load(.stringValue)
+        guard value == assetIdentifier else {
+            throw MediaError.livePhotoAssemblyFailed("paired MOV content identifier 回读不一致。")
+        }
+        let metadataTracks = try await asset.loadTracks(withMediaType: .metadata)
+        guard !metadataTracks.isEmpty else {
+            throw MediaError.livePhotoAssemblyFailed("paired MOV 缺少 still-image-time 元数据轨。")
+        }
+    }
+
+    private static func transcodeCompatibilityVideo(source: URL, destination: URL) async throws {
+        let asset = AVURLAsset(url: source)
+        guard let exporter = AVAssetExportSession(asset: asset, presetName: AVAssetExportPreset1280x720) else {
+            throw MediaError.livePhotoAssemblyFailed("无法创建 H.264 兼容转码会话。")
+        }
+        exporter.outputURL = destination
+        exporter.outputFileType = .mov
+        exporter.shouldOptimizeForNetworkUse = false
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            exporter.exportAsynchronously {
+                switch exporter.status {
+                case .completed: continuation.resume()
+                case .cancelled: continuation.resume(throwing: MediaError.cancelled)
+                default:
+                    continuation.resume(throwing: exporter.error ?? MediaError.livePhotoAssemblyFailed("H.264 兼容转码失败。"))
+                }
+            }
         }
     }
 }
