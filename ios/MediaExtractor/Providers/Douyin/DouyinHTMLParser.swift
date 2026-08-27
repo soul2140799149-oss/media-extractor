@@ -10,7 +10,7 @@ struct DouyinHTMLParser {
                 return DouyinParsedPage(
                     item: item,
                     title: itemTitle.isEmpty
-                        ? ProviderParsing.metaContent(in: html, names: ["og:title", "twitter:title", "description"])
+                        ? ProviderParsing.metaContent(in: html, names: ["og:title", "description"])
                         : itemTitle,
                     parserPath: state.name,
                     stateCount: states.count,
@@ -34,13 +34,13 @@ struct DouyinHTMLParser {
         if fallbackTitle.isEmpty {
             fallbackTitle = ProviderParsing.metaContent(
                 in: html,
-                names: ["og:title", "twitter:title", "description"]
+                names: ["og:title", "description"]
             )
         }
         if fallbackVideo == nil, fallbackImages.isEmpty {
             let value = ProviderParsing.metaContent(
                 in: html,
-                names: ["og:video", "og:video:url", "twitter:player:stream"]
+                names: ["og:video", "og:video:url"]
             )
             fallbackVideo = ProviderParsing.normalizedMediaURL(value)
         }

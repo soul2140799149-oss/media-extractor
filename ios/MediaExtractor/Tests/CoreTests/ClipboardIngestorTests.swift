@@ -35,23 +35,26 @@ private func extractedItem(_ outcome: ClipboardInspection) -> ClipboardExtractio
     #expect(ingestor.inspect(MockPasteboard(changeCount: 1, string: "ordinary text"), autoReadEnabled: true, isBusy: false, currentText: "") == .ignored)
 }
 
-@Test func cb05DouyinShareTextStartsAutomaticExtraction() {
+@Test("PLATFORM-06 clipboard starts Douyin extraction")
+func cb05DouyinShareTextStartsAutomaticExtraction() {
     var ingestor = ClipboardIngestor()
     let outcome = ingestor.inspect(MockPasteboard(changeCount: 1, string: "打开抖音 https://v.douyin.com/abc/ 标题"), autoReadEnabled: true, isBusy: false, currentText: "")
     #expect(extractedItem(outcome)?.normalizedURL == "https://v.douyin.com/abc/")
 }
 
-@Test func cb06XHSContextQueryIsPreserved() {
+@Test("PLATFORM-07 clipboard starts Xiaohongshu extraction")
+func cb06XHSContextQueryIsPreserved() {
     var ingestor = ClipboardIngestor()
     let value = "https://www.xiaohongshu.com/explore/abc?xsec_token=TOKEN=&xsec_source=pc_share#fragment"
     let outcome = ingestor.inspect(MockPasteboard(changeCount: 1, string: value), autoReadEnabled: true, isBusy: false, currentText: "")
     #expect(extractedItem(outcome)?.normalizedURL == "https://www.xiaohongshu.com/explore/abc?xsec_token=TOKEN=&xsec_source=pc_share")
 }
 
-@Test func cb07XStatusStartsAutomaticExtraction() {
+@Test("PLATFORM-05 clipboard ignores removed platform URLs")
+func cb07RemovedPlatformURLIsIgnored() {
     var ingestor = ClipboardIngestor()
     let outcome = ingestor.inspect(MockPasteboard(changeCount: 1, string: "https://x.com/user/status/123"), autoReadEnabled: true, isBusy: false, currentText: "")
-    #expect(extractedItem(outcome)?.normalizedURL == "https://x.com/user/status/123")
+    #expect(outcome == .ignored)
 }
 
 @Test func cb08FirstSupportedURLWinsAfterUnsupportedURL() {
@@ -74,7 +77,7 @@ private func extractedItem(_ outcome: ClipboardInspection) -> ClipboardExtractio
 
 @Test func cb11BusyTaskQueuesSupportedURL() {
     var ingestor = ClipboardIngestor()
-    let outcome = ingestor.inspect(MockPasteboard(changeCount: 1, string: "https://x.com/i/web/status/123"), autoReadEnabled: true, isBusy: true, currentText: "current")
+    let outcome = ingestor.inspect(MockPasteboard(changeCount: 1, string: "https://xhslink.com/queued"), autoReadEnabled: true, isBusy: true, currentText: "current")
     guard case .queued = outcome else { Issue.record("expected queued clipboard item"); return }
 }
 
@@ -94,29 +97,29 @@ private func extractedItem(_ outcome: ClipboardInspection) -> ClipboardExtractio
 
 @Test func cb14SameAttemptedURLDoesNotRetryAfterForegroundActivation() throws {
     var ingestor = ClipboardIngestor()
-    let first = try #require(extractedItem(ingestor.inspect(MockPasteboard(changeCount: 1, string: "https://x.com/user/status/123"), autoReadEnabled: true, isBusy: false, currentText: "")))
+    let first = try #require(extractedItem(ingestor.inspect(MockPasteboard(changeCount: 1, string: "https://v.douyin.com/repeat"), autoReadEnabled: true, isBusy: false, currentText: "")))
     ingestor.markAutoAttempt(first)
-    let second = ingestor.inspect(MockPasteboard(changeCount: 2, string: "new caption https://x.com/user/status/123"), autoReadEnabled: true, isBusy: false, currentText: "")
+    let second = ingestor.inspect(MockPasteboard(changeCount: 2, string: "新标题 https://v.douyin.com/repeat"), autoReadEnabled: true, isBusy: false, currentText: "")
     #expect(second == .unchanged)
 }
 
 @Test func cb15DifferentURLMayRunAfterPreviousFailure() throws {
     var ingestor = ClipboardIngestor()
-    let first = try #require(extractedItem(ingestor.inspect(MockPasteboard(changeCount: 1, string: "https://x.com/user/status/123"), autoReadEnabled: true, isBusy: false, currentText: "")))
+    let first = try #require(extractedItem(ingestor.inspect(MockPasteboard(changeCount: 1, string: "https://xhslink.com/first"), autoReadEnabled: true, isBusy: false, currentText: "")))
     ingestor.markAutoAttempt(first)
-    let second = ingestor.inspect(MockPasteboard(changeCount: 2, string: "https://x.com/user/status/456"), autoReadEnabled: true, isBusy: false, currentText: "")
-    #expect(extractedItem(second)?.normalizedURL.hasSuffix("/456") == true)
+    let second = ingestor.inspect(MockPasteboard(changeCount: 2, string: "https://xhslink.com/second"), autoReadEnabled: true, isBusy: false, currentText: "")
+    #expect(extractedItem(second)?.normalizedURL.hasSuffix("/second") == true)
 }
 
 @Test func cb16NormalizationRemovesDefaultPortAndFragment() {
     var ingestor = ClipboardIngestor()
-    let outcome = ingestor.inspect(MockPasteboard(changeCount: 1, string: "https://X.COM:443/user/status/123#x"), autoReadEnabled: true, isBusy: false, currentText: "")
-    #expect(extractedItem(outcome)?.normalizedURL == "https://x.com/user/status/123")
+    let outcome = ingestor.inspect(MockPasteboard(changeCount: 1, string: "https://V.DOUYIN.COM:443/abc/#fragment"), autoReadEnabled: true, isBusy: false, currentText: "")
+    #expect(extractedItem(outcome)?.normalizedURL == "https://v.douyin.com/abc/")
 }
 
-@Test func cb17NonStatusXURLIsIgnored() {
+@Test func cb17AnotherRemovedPlatformHostIsIgnored() {
     var ingestor = ClipboardIngestor()
-    #expect(ingestor.inspect(MockPasteboard(changeCount: 1, string: "https://x.com/home"), autoReadEnabled: true, isBusy: false, currentText: "") == .ignored)
+    #expect(ingestor.inspect(MockPasteboard(changeCount: 1, string: "https://twitter.com/home"), autoReadEnabled: true, isBusy: false, currentText: "") == .ignored)
 }
 
 @Test func cb18AttemptStoresURLAndObservationTime() throws {

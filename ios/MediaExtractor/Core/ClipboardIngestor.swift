@@ -78,8 +78,7 @@ public struct ClipboardIngestor: Sendable {
 
     private func supportedURL(in text: String) -> URL? {
         URLExtractor().extractURLs(from: text).first { url in
-            guard let platform = try? PlatformRouter().identify(url) else { return false }
-            return platform != .twitter || URLSafetyPolicy.isTwitterStatusURL(url)
+            (try? PlatformRouter().identify(url)) != nil
         }
     }
 

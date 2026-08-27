@@ -42,8 +42,6 @@ final class ExtractorViewModel: ObservableObject {
     private var pendingClipboardItem: ClipboardExtractionItem?
     private var successfulPreviewIndices: Set<Int> = []
     private var failedPreviewIndices: Set<Int> = []
-    private var automaticWebSession: WebViewSession?
-    private var automaticXEmbedResolver: XOfficialEmbedResolver?
     private var usesPreviewFixture = false
     private(set) var fallbackURL: URL?
 
@@ -197,61 +195,6 @@ final class ExtractorViewModel: ObservableObject {
             if Task.isCancelled {
                 phaseText = "已取消"
                 statusMessage = "任务已取消"
-            } else if detectedPlatform == .twitter,
-                      let fallbackURL,
-                      requiresAutomaticWebFallback(error) {
-                phaseText = "官方网页备用解析"
-                statusMessage = "直接解析未取得视频，正在尝试 X 官方嵌入页"
-                do {
-                    let resolver = XOfficialEmbedResolver()
-                    automaticXEmbedResolver = resolver
-                    let observation = try await resolver.resolve(tweetURL: fallbackURL)
-                    try Task.checkCancellation()
-                    guard generation == operationGeneration else { return }
-                    var parsed = try environment.xVideoProvider.parseEmbedObservation(observation)
-                    parsed.metadata["xAutomaticWebKit"] = "true"
-                    await imageResolutionCache.removeAll()
-                    result = parsed
-                    selectedImageIndex = 0
-                    selectedVideoVariantIndex = 0
-                    selectedVideoAssetIndex = 0
-                    errorMessage = nil
-                    phaseText = "解析完成"
-                    statusMessage = "自动 WebKit fallback 解析完成"
-                    preparePlayer()
-                } catch is CancellationError {
-                    phaseText = "已取消"
-                    statusMessage = "任务已取消"
-                } catch {
-                    do {
-                        phaseText = "最后备用解析"
-                        statusMessage = "官方嵌入页未取得视频，正在尝试最后一种公开备用方式"
-                        let parsed = try await environment.xVideoProvider.parseSyndicationFallback(
-                            sourceURL: fallbackURL,
-                            requestID: generation.uuidString
-                        )
-                        try Task.checkCancellation()
-                        guard generation == operationGeneration else { return }
-                        result = parsed
-                        selectedImageIndex = 0
-                        selectedVideoVariantIndex = 0
-                        selectedVideoAssetIndex = 0
-                        errorMessage = nil
-                        phaseText = "解析完成"
-                        statusMessage = "备用解析完成"
-                        preparePlayer()
-                    } catch is CancellationError {
-                        phaseText = "已取消"
-                        statusMessage = "任务已取消"
-                    } catch {
-                        guard generation == operationGeneration else { return }
-                        errorMessage = "暂时无法解析这条 X 视频，已尝试全部公开方式。"
-                        phaseText = "解析失败"
-                        statusMessage = "自动备用方式已失败；可手动打开网页作最终恢复"
-                    }
-                }
-                automaticXEmbedResolver = nil
-                automaticWebSession = nil
             } else {
                 errorMessage = "解析失败：" + userFacingMessage(for: error)
                 phaseText = "解析失败"
@@ -548,22 +491,17 @@ final class ExtractorViewModel: ObservableObject {
                 let refreshSource = sourceText
                 let refreshRequestID = result.debug.requestID
                 let refreshVideoIndex = selectedVideoAssetIndex
-                let refresh: (@Sendable () async throws -> [VideoVariant])?
-                if result.platform == .douyin || result.platform == .xiaohongshu || result.platform == .twitter {
-                    refresh = {
-                        let refreshed = try await extractor.extract(
-                            from: refreshSource,
-                            requestID: refreshRequestID
-                        )
-                        guard refreshed.videos.indices.contains(refreshVideoIndex) else { return [] }
-                        let refreshedVideo = refreshed.videos[refreshVideoIndex]
-                        if refreshedVideo.downloadVariants.isEmpty {
-                            return refreshedVideo.variants
-                        }
-                        return refreshedVideo.downloadVariants
+                let refresh: @Sendable () async throws -> [VideoVariant] = {
+                    let refreshed = try await extractor.extract(
+                        from: refreshSource,
+                        requestID: refreshRequestID
+                    )
+                    guard refreshed.videos.indices.contains(refreshVideoIndex) else { return [] }
+                    let refreshedVideo = refreshed.videos[refreshVideoIndex]
+                    if refreshedVideo.downloadVariants.isEmpty {
+                        return refreshedVideo.variants
                     }
-                } else {
-                    refresh = nil
+                    return refreshedVideo.downloadVariants
                 }
                 let resolution = try await environment.videoDownloader.download(
                     variants: candidates,
@@ -638,10 +576,6 @@ final class ExtractorViewModel: ObservableObject {
         selectedVideoVariantIndex = 0
         selectedVideoAssetIndex = 0
         player = nil
-        automaticWebSession?.webView.stopLoading()
-        automaticWebSession = nil
-        automaticXEmbedResolver?.webView.stopLoading()
-        automaticXEmbedResolver = nil
         downloadProgress = nil
         toastMessage = nil
         fallbackURL = nil
@@ -705,12 +639,6 @@ final class ExtractorViewModel: ObservableObject {
     private func userFacingMessage(for error: Error) -> String {
         let message = error.localizedDescription.trimmingCharacters(in: .whitespacesAndNewlines)
         return message.isEmpty ? "操作未完成，请稍后重试。" : message
-    }
-
-    private func requiresAutomaticWebFallback(_ error: Error) -> Bool {
-        guard let mediaError = error as? MediaError else { return false }
-        if case .webFallbackRequired = mediaError { return true }
-        return false
     }
 
     private func updateDebugCandidate(
@@ -805,8 +733,8 @@ final class ExtractorViewModel: ObservableObject {
         let model = ExtractorViewModel(environment: AppEnvironment())
         model.usesPreviewFixture = true
         model.result = result
-        model.detectedPlatform = result?.platform ?? .twitter
-        model.fallbackURL = URL(string: "https://x.com/example/status/1234567890")
+        model.detectedPlatform = result?.platform ?? .douyin
+        model.fallbackURL = URL(string: "https://v.douyin.com/preview/")
         model.sourceText = model.fallbackURL?.absoluteString ?? ""
         model.errorMessage = errorMessage
         model.phaseText = phaseText

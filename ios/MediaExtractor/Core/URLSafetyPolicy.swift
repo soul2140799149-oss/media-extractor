@@ -14,9 +14,7 @@ public struct URLSafetyPolicy: Sendable {
             "idouyinvod.com", "douyincdn.com", "zjcdn.com",
         ],
         .xiaohongshu: ["xhscdn.com", "rednotecdn.com", "xiaohongshu.com"],
-        .twitter: ["video.twimg.com", "pbs.twimg.com"],
     ]
-    public static let twitterAPIHosts: Set<String> = ["api.x.com", "cdn.syndication.twimg.com", "x.com", "abs.twimg.com"]
 
     private let router: PlatformRouter
 
@@ -45,26 +43,9 @@ public struct URLSafetyPolicy: Sendable {
 
         let host = PlatformRouter.normalizedHost(input)
         if purpose == .page {
-            let isTwitterAPIPath = platform == .twitter && (
-                (host == "cdn.syndication.twimg.com" && components.path == "/tweet-result")
-                || (host == "api.x.com" && components.path == "/1.1/guest/activate.json")
-                || (host == "x.com" && components.path == "/")
-                || (host == "abs.twimg.com" && components.path.lowercased().hasSuffix(".js"))
-                || (host == "x.com" && components.path.hasPrefix("/i/api/graphql/")
-                    && components.path.hasSuffix("/TweetResultByRestId"))
-            )
-            if isTwitterAPIPath {
-                components.scheme = scheme
-                components.fragment = nil
-                guard let clean = components.url else { throw MediaError.invalidURL("X API URL 无效。") }
-                return clean
-            }
             let identified = try router.identify(input)
             if let platform, identified != platform {
                 throw MediaError.redirectFailed("分享链接跳转到了其他平台或非预期域名。")
-            }
-            if identified == .twitter, !Self.isTwitterStatusURL(input) {
-                throw MediaError.invalidURL("只支持 X/Twitter 的公开帖子链接。")
             }
             if identified == .xiaohongshu,
                let fragment = components.fragment,
@@ -123,19 +104,6 @@ public struct URLSafetyPolicy: Sendable {
         let host = PlatformRouter.normalizedHost(url)
         let roots: Set<String> = ["xhslink.com", "xhslink.cn"]
         return PlatformRouter.hostMatches(host, roots: roots) && !url.path.trimmingCharacters(in: CharacterSet(charactersIn: "/")).isEmpty
-    }
-
-    public static func isTwitterStatusURL(_ url: URL) -> Bool {
-        let parts = url.path.split(separator: "/", omittingEmptySubsequences: true)
-        if parts.count >= 3,
-           parts[1].lowercased() == "status",
-           !parts[0].isEmpty,
-           parts[2].allSatisfy({ $0.isNumber }) { return true }
-        return parts.count >= 4
-            && parts[0].lowercased() == "i"
-            && parts[1].lowercased() == "web"
-            && parts[2].lowercased() == "status"
-            && parts[3].allSatisfy { $0.isNumber }
     }
 
     private static func carryXiaohongshuSecurityToken(from source: URL, to target: URL) -> URL {

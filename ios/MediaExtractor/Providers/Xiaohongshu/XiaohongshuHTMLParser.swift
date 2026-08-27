@@ -15,7 +15,7 @@ struct XiaohongshuHTMLParser {
                 return XiaohongshuParsedPage(
                     note: note,
                     title: noteTitle.isEmpty
-                        ? ProviderParsing.metaContent(in: html, names: ["og:title", "twitter:title", "description"])
+                        ? ProviderParsing.metaContent(in: html, names: ["og:title", "description"])
                         : noteTitle,
                     parserPath: state.name,
                     stateCount: states.count,

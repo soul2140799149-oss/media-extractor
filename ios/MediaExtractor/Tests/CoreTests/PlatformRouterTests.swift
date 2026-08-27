@@ -2,15 +2,16 @@ import Foundation
 import Testing
 @testable import MediaExtractorKit
 
-@Test(arguments: [
-    ("https://v.douyin.com/abc/", Platform.douyin),
-    ("https://www.douyin.com/video/1", Platform.douyin),
-    ("https://xhslink.cn/o/abc", Platform.xiaohongshu),
-    ("https://www.rednote.com/explore/abc", Platform.xiaohongshu),
-    ("https://x.com/example/status/123", Platform.twitter),
-])
-func identifiesStrictPlatformHosts(value: (String, Platform)) throws {
-    #expect(try PlatformRouter().identify(URL(string: value.0)!) == value.1)
+@Test("PLATFORM-01 Douyin URL routes to Douyin")
+func platform01RoutesDouyin() throws {
+    #expect(try PlatformRouter().identify(URL(string: "https://v.douyin.com/abc/")!) == .douyin)
+    #expect(try PlatformRouter().identify(URL(string: "https://www.douyin.com/video/1")!) == .douyin)
+}
+
+@Test("PLATFORM-02 Xiaohongshu URL routes to Xiaohongshu")
+func platform02RoutesXiaohongshu() throws {
+    #expect(try PlatformRouter().identify(URL(string: "https://xhslink.cn/o/abc")!) == .xiaohongshu)
+    #expect(try PlatformRouter().identify(URL(string: "https://www.rednote.com/explore/abc")!) == .xiaohongshu)
 }
 
 @Test(arguments: [
@@ -24,10 +25,16 @@ func rejectsLookalikeHosts(value: String) {
     }
 }
 
-@Test func validatesTwitterStatusPath() throws {
-    let policy = URLSafetyPolicy()
-    _ = try policy.validate(URL(string: "https://x.com/example/status/123456")!, purpose: .page, platform: .twitter)
+@Test("PLATFORM-03 x.com URL is unsupported")
+func platform03RejectsRemovedShortHost() {
     #expect(throws: MediaError.self) {
-        try policy.validate(URL(string: "https://x.com/example")!, purpose: .page, platform: .twitter)
+        try PlatformRouter().identify(URL(string: "https://x.com/example/status/123456")!)
+    }
+}
+
+@Test("PLATFORM-04 twitter.com URL is unsupported")
+func platform04RejectsRemovedLegacyHost() {
+    #expect(throws: MediaError.self) {
+        try PlatformRouter().identify(URL(string: "https://twitter.com/example/status/123456")!)
     }
 }

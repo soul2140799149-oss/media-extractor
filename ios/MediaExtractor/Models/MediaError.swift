@@ -57,7 +57,7 @@ extension MediaError {
 extension MediaError: LocalizedError {
     public var errorDescription: String? {
         switch self {
-        case .unsupportedURL: "目前只支持抖音、小红书和 X/Twitter 的公开分享链接。"
+        case .unsupportedURL: "目前只支持抖音和小红书的公开分享链接。"
         case let .invalidURL(message): message
         case let .redirectFailed(message): message
         case let .network(message): message

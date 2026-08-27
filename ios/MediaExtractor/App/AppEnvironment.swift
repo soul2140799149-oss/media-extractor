@@ -10,19 +10,15 @@ public final class AppEnvironment: ObservableObject {
     public let photoSaver: PhotoLibrarySaver
     public let douyinProvider: DouyinProvider
     public let xiaohongshuProvider: XiaohongshuProvider
-    public let xVideoProvider: XVideoProvider
 
     public init() {
         let client = HTTPClient()
-        let xClient = HTTPClient(transport: URLSessionTransport())
         let douyin = DouyinProvider(client: client)
         let xiaohongshu = XiaohongshuProvider(client: client)
-        let xVideo = XVideoProvider(client: xClient)
         self.httpClient = client
         self.douyinProvider = douyin
         self.xiaohongshuProvider = xiaohongshu
-        self.xVideoProvider = xVideo
-        self.extractor = MediaExtractor(registry: ParserRegistry(providers: [douyin, xiaohongshu, xVideo]))
+        self.extractor = MediaExtractor(registry: ParserRegistry(providers: [douyin, xiaohongshu]))
         self.imageDownloader = ImageDownloader(client: client)
         self.videoDownloader = VideoDownloader(client: client)
         self.photoSaver = PhotoLibrarySaver()
@@ -46,13 +42,6 @@ public final class AppEnvironment: ObservableObject {
                 sourceURL: snapshot.sourceURL,
                 resolvedURL: snapshot.resolvedURL,
                 initialStateJSON: snapshot.initialStateJSON
-            )
-        case .twitter:
-            result = try xVideoProvider.parseWebSnapshot(
-                html: snapshot.html,
-                sourceURL: snapshot.sourceURL,
-                resolvedURL: snapshot.resolvedURL,
-                resourceURLs: snapshot.resourceURLs
             )
         }
         result.addCandidateCookies(snapshot.cookies, bridge: WebCookieBridge())

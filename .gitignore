@@ -67,6 +67,7 @@ debug/
 *.log
 *.part
 *.download
+*.ipa
 *.db
 *.sqlite
 *.sqlite3

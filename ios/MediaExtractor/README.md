@@ -2,7 +2,7 @@
 
 原生 iPhone 实现。运行链为 `iPhone → 平台公开页面/CDN → iPhone`，不依赖 Flask、Python、局域网端口、Tailscale、自建服务器或第三方代解析 API。
 
-当前正式范围：抖音、小红书、X/Twitter、URL/redirect/network、candidate fallback、普通图片与视频下载、PhotoKit、SwiftUI，以及直接解析失败后的自动 WKWebView fallback。Share Extension 与复杂历史数据库不在本阶段。
+当前正式范围：抖音、小红书、URL/redirect/network、candidate fallback、普通图片与视频下载、PhotoKit、SwiftUI，以及直接解析失败后的 WKWebView fallback。Share Extension 与复杂历史数据库不在本阶段。
 
 Swift package tests：
 

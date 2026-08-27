@@ -15,7 +15,7 @@ struct DebugView: View {
             LabeledContent("HTTP status", value: result.debug.httpStatus.map { String($0) } ?? "无")
             LabeledContent("错误摘要", value: result.debug.errorSummary ?? "无")
             let diagnostics = result.metadata.filter { key, _ in
-                key.hasPrefix("xhs") || key.hasPrefix("douyin") || key.hasPrefix("x")
+                key.hasPrefix("xhs") || key.hasPrefix("douyin")
             }.sorted { $0.key < $1.key }
             if !diagnostics.isEmpty {
                 Section("Safe diagnostics") {

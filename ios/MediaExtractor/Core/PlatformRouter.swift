@@ -5,9 +5,6 @@ public struct PlatformRouter: Sendable {
     public static let xiaohongshuPageRoots: Set<String> = [
         "xhslink.com", "xhslink.cn", "xiaohongshu.com", "rednote.com",
     ]
-    public static let twitterPageHosts: Set<String> = [
-        "x.com", "www.x.com", "twitter.com", "www.twitter.com", "mobile.twitter.com",
-    ]
 
     public init() {}
 
@@ -18,9 +15,6 @@ public struct PlatformRouter: Sendable {
         }
         if Self.hostMatches(host, roots: Self.xiaohongshuPageRoots) {
             return .xiaohongshu
-        }
-        if Self.twitterPageHosts.contains(host) {
-            return .twitter
         }
         throw MediaError.unsupportedURL
     }

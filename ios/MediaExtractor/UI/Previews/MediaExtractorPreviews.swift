@@ -54,21 +54,4 @@ private func previewXHSResult() -> MediaResult {
     .preferredColorScheme(.dark)
 }
 
-#Preview("Error X Light") {
-    HomeView(previewModel: .preview(
-        errorMessage: "暂时无法解析这条 X 视频，已尝试备用方式。",
-        phaseText: "解析失败",
-        statusMessage: "自动备用方式已失败；可手动打开网页作最终恢复"
-    ))
-    .preferredColorScheme(.light)
-}
-
-#Preview("Error X Dark") {
-    HomeView(previewModel: .preview(
-        errorMessage: "暂时无法解析这条 X 视频，已尝试备用方式。",
-        phaseText: "自动浏览器回退",
-        statusMessage: "正在自动尝试网页回退"
-    ))
-    .preferredColorScheme(.dark)
-}
 #endif
