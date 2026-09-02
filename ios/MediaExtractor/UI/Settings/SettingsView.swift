@@ -12,7 +12,7 @@ struct SettingsView: View {
             List {
                 Section("应用") {
                     LabeledContent("版本", value: "v\(appVersion)")
-                    LabeledContent("支持平台", value: "抖音、小红书、X 视频")
+                    LabeledContent("支持平台", value: "抖音、小红书")
                     LabeledContent("运行方式", value: "iPhone 本机")
                 }
 
@@ -38,10 +38,18 @@ struct SettingsView: View {
                                 .foregroundStyle(AppTheme.secondaryText)
                         }
                     }
+
+                    Button("复制冷启动诊断日志", systemImage: "doc.on.doc") {
+                        model.copyColdLaunchDiagnostics()
+                    }
+
+                    Button("清空冷启动诊断日志", systemImage: "trash", role: .destructive) {
+                        model.clearColdLaunchDiagnostics()
+                    }
                 } header: {
                     Text("开发者")
                 } footer: {
-                    Text("默认关闭。不会显示完整 Cookie、Token、内部 Header 或原始 JSON。")
+                    Text("诊断日志最多保留 100 条，只包含时间、Host、Hash、HTTP 状态和错误类型，不包含完整分享文案、URL 查询、Cookie 或 Token。")
                 }
             }
             .scrollContentBackground(.hidden)

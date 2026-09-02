@@ -9,6 +9,16 @@ public protocol HTTPTransport: Sendable {
     ) async throws -> (URL, HTTPURLResponse)
 }
 
+public struct HTTPTransportDiagnosticState: Sendable {
+    public var networkSessionIdentity: String
+    public var cookieStoreReadyState: String
+    public var cookieCount: Int
+}
+
+public protocol HTTPTransportDiagnostics: Sendable {
+    func diagnosticState(for url: URL) -> HTTPTransportDiagnosticState
+}
+
 private final class DownloadOperationBox: @unchecked Sendable {
     private let lock = NSLock()
     private var task: URLSessionDownloadTask?
@@ -52,6 +62,7 @@ private final class RedirectBlockingDelegate: NSObject, URLSessionTaskDelegate, 
 public final class URLSessionTransport: HTTPTransport, @unchecked Sendable {
     private let session: URLSession
     private let redirectDelegate: RedirectBlockingDelegate
+    private let networkSessionIdentity = String(UUID().uuidString.prefix(8))
 
     public init(cookieStore: HTTPCookieStorage? = nil) {
         let configuration = URLSessionConfiguration.ephemeral
@@ -136,6 +147,17 @@ public final class URLSessionTransport: HTTPTransport, @unchecked Sendable {
     }
 }
 
+extension URLSessionTransport: HTTPTransportDiagnostics {
+    public func diagnosticState(for url: URL) -> HTTPTransportDiagnosticState {
+        let cookieStore = session.configuration.httpCookieStorage
+        return HTTPTransportDiagnosticState(
+            networkSessionIdentity: networkSessionIdentity,
+            cookieStoreReadyState: cookieStore == nil ? "notReady" : "ready",
+            cookieCount: cookieStore?.cookies(for: url)?.count ?? 0
+        )
+    }
+}
+
 public actor HTTPClient {
     public static let mobileSafariUserAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1"
     public static let imageAccept = "image/avif,image/webp,image/apng,image/*,*/*;q=0.8"
@@ -143,15 +165,22 @@ public actor HTTPClient {
     private let transport: any HTTPTransport
     private let safetyPolicy: URLSafetyPolicy
     private let defaultRetryPolicy: RetryPolicy
+    private let diagnosticBuffer: ColdLaunchDiagnosticBuffer?
+    public nonisolated let networkSessionIdentity: String
 
     public init(
         transport: any HTTPTransport = URLSessionTransport(),
         safetyPolicy: URLSafetyPolicy = .init(),
-        retryPolicy: RetryPolicy = .init()
+        retryPolicy: RetryPolicy = .init(),
+        diagnosticBuffer: ColdLaunchDiagnosticBuffer? = nil
     ) {
         self.transport = transport
         self.safetyPolicy = safetyPolicy
         self.defaultRetryPolicy = retryPolicy
+        self.diagnosticBuffer = diagnosticBuffer
+        self.networkSessionIdentity = (transport as? any HTTPTransportDiagnostics)?
+            .diagnosticState(for: URL(string: "https://localhost/")!)
+            .networkSessionIdentity ?? String(UUID().uuidString.prefix(8))
     }
 
     public func send(
@@ -162,6 +191,7 @@ public actor HTTPClient {
         var currentURL = try safetyPolicy.validate(request.url, purpose: request.purpose, platform: request.platform)
         var chain: [RedirectHop] = []
         var visited: Set<String> = [currentURL.absoluteString]
+        recordNetworkDiagnostic(event: "redirect_started", request: request, url: currentURL, redirectCount: 0)
 
         for hop in 0...request.maximumRedirects {
             try Task.checkCancellation()
@@ -208,6 +238,14 @@ public actor HTTPClient {
                !request.acceptedContentTypes.contains(where: { contentType?.hasPrefix($0.lowercased()) == true }) {
                 throw NetworkError.invalidContentType(contentType)
             }
+            recordNetworkDiagnostic(
+                event: "redirect_finished",
+                request: request,
+                url: currentURL,
+                statusCode: status,
+                redirectCount: chain.count,
+                finalHost: PlatformRouter.normalizedHost(currentURL)
+            )
             return HTTPResponse(
                 finalURL: currentURL,
                 statusCode: status,
@@ -283,9 +321,23 @@ public actor HTTPClient {
             let startedAt = Date()
             do {
                 let urlRequest = Self.makeURLRequest(request, url: url)
+                recordNetworkDiagnostic(
+                    event: "first_http_request",
+                    request: request,
+                    url: url,
+                    note: "transportAttempt_\(attempt)"
+                )
                 let (data, response) = try await transport.data(
                     for: urlRequest,
                     maximumBytes: request.maximumBodyBytes
+                )
+                recordNetworkDiagnostic(
+                    event: "first_http_response",
+                    request: request,
+                    url: url,
+                    statusCode: response.statusCode,
+                    finalHost: response.url.map(PlatformRouter.normalizedHost),
+                    note: "transportAttempt_\(attempt)"
                 )
                 if retryPolicy.retryableStatusCodes.contains(response.statusCode), attempt < retryPolicy.maximumAttempts {
                     await recordTrace(
@@ -310,9 +362,25 @@ public actor HTTPClient {
                 )
                 return (data, response)
             } catch is CancellationError {
+                recordNetworkDiagnostic(
+                    event: "http_failure",
+                    request: request,
+                    url: url,
+                    failureStage: .cancellation,
+                    failureErrorType: "CancellationError",
+                    note: "transportAttempt_\(attempt)"
+                )
                 await recordTrace(request: request, url: url, attempt: attempt, startedAt: startedAt, retryReason: "cancelled", outcome: "cancelled")
                 throw NetworkError.cancelled
             } catch {
+                recordNetworkDiagnostic(
+                    event: "http_failure",
+                    request: request,
+                    url: url,
+                    failureStage: ColdLaunchFailureStage.classify(error),
+                    failureErrorType: TraceSanitizer.safeReason(error),
+                    note: "transportAttempt_\(attempt)"
+                )
                 if let urlError = error as? URLError, urlError.code == .cancelled {
                     await recordTrace(request: request, url: url, attempt: attempt, startedAt: startedAt, retryReason: "cancelled", outcome: "cancelled")
                     throw NetworkError.cancelled
@@ -423,6 +491,36 @@ public actor HTTPClient {
             outcome: outcome,
             candidateIndex: trace.candidateIndex,
             candidateSource: trace.candidateSource
+        ))
+    }
+
+    private func recordNetworkDiagnostic(
+        event: String,
+        request: HTTPRequest,
+        url: URL,
+        statusCode: Int? = nil,
+        redirectCount: Int? = nil,
+        finalHost: String? = nil,
+        failureStage: ColdLaunchFailureStage? = nil,
+        failureErrorType: String? = nil,
+        note: String? = nil
+    ) {
+        guard let diagnosticBuffer else { return }
+        let state = (transport as? any HTTPTransportDiagnostics)?.diagnosticState(for: url)
+        diagnosticBuffer.record(ColdLaunchDiagnosticEvent(
+            event: event,
+            taskGenerationID: request.trace?.requestID ?? "untracked",
+            supportedHost: PlatformRouter.normalizedHost(url),
+            networkSessionIdentity: state?.networkSessionIdentity ?? networkSessionIdentity,
+            cookieStoreReadyState: state?.cookieStoreReadyState ?? "notAvailable",
+            cookieCount: state?.cookieCount ?? 0,
+            requestPhase: request.trace?.phase,
+            httpStatusCode: statusCode,
+            redirectCount: redirectCount,
+            finalHost: finalHost,
+            failureStage: failureStage,
+            failureErrorType: failureErrorType,
+            note: note
         ))
     }
 

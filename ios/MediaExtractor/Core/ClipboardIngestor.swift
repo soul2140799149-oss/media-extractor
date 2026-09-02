@@ -6,6 +6,55 @@ public protocol PasteboardProviding {
     var string: String? { get }
 }
 
+public struct ClipboardSnapshot: PasteboardProviding, Equatable, Sendable {
+    public var hasStrings: Bool
+    public var changeCount: Int
+    public var string: String?
+
+    public init(hasStrings: Bool, changeCount: Int, string: String?) {
+        self.hasStrings = hasStrings
+        self.changeCount = changeCount
+        self.string = string
+    }
+
+    public var hasReadableText: Bool {
+        hasStrings && !(string?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+    }
+}
+
+public struct ClipboardStabilitySelection: Equatable, Sendable {
+    public var snapshot: ClipboardSnapshot
+    public var isStable: Bool
+    public var usedLatestObservation: Bool
+}
+
+public enum ClipboardStabilityPolicy {
+    public static func select(
+        initial: ClipboardSnapshot,
+        confirmation: ClipboardSnapshot
+    ) -> ClipboardStabilitySelection {
+        let isStable = initial.hasReadableText
+            && confirmation.hasReadableText
+            && initial.changeCount == confirmation.changeCount
+            && initial.string == confirmation.string
+        if confirmation.hasReadableText,
+           (!initial.hasReadableText
+            || confirmation.changeCount != initial.changeCount
+            || confirmation.string != initial.string) {
+            return ClipboardStabilitySelection(
+                snapshot: confirmation,
+                isStable: false,
+                usedLatestObservation: true
+            )
+        }
+        return ClipboardStabilitySelection(
+            snapshot: initial.hasReadableText ? initial : confirmation,
+            isStable: isStable,
+            usedLatestObservation: false
+        )
+    }
+}
+
 public struct ClipboardObservationID: Equatable, Hashable, Sendable {
     public var changeCount: Int
     public var contentHash: UInt64

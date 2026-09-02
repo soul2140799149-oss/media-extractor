@@ -226,3 +226,31 @@ func autoDedupeStateIsNotPersisted() throws {
     #expect(newProcess.lastStartedAutoAttemptID == nil)
     #expect(newProcess.lastCompletedAutoAttemptID == nil)
 }
+
+@Test("cold clipboard confirmation accepts an unchanged stable observation")
+func clipboardStabilityAcceptsMatchingReads() {
+    let initial = ClipboardSnapshot(hasStrings: true, changeCount: 7, string: "https://v.douyin.com/a")
+    let selected = ClipboardStabilityPolicy.select(initial: initial, confirmation: initial)
+    #expect(selected.snapshot == initial)
+    #expect(selected.isStable)
+    #expect(!selected.usedLatestObservation)
+}
+
+@Test("cold clipboard confirmation uses the newest changed observation")
+func clipboardStabilityUsesLatestObservation() {
+    let initial = ClipboardSnapshot(hasStrings: true, changeCount: 7, string: "https://v.douyin.com/a")
+    let latest = ClipboardSnapshot(hasStrings: true, changeCount: 8, string: "https://xhslink.com/b")
+    let selected = ClipboardStabilityPolicy.select(initial: initial, confirmation: latest)
+    #expect(selected.snapshot == latest)
+    #expect(!selected.isStable)
+    #expect(selected.usedLatestObservation)
+}
+
+@Test("cold clipboard confirmation can recover when the first read is unavailable")
+func clipboardStabilityRecoversFromUnavailableFirstRead() {
+    let initial = ClipboardSnapshot(hasStrings: false, changeCount: 7, string: nil)
+    let latest = ClipboardSnapshot(hasStrings: true, changeCount: 7, string: "https://v.douyin.com/ready")
+    let selected = ClipboardStabilityPolicy.select(initial: initial, confirmation: latest)
+    #expect(selected.snapshot == latest)
+    #expect(selected.usedLatestObservation)
+}

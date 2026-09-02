@@ -99,3 +99,24 @@ private func retryRequest() -> HTTPRequest {
     #expect(RetryPolicy().disposition(forHTTPStatus: 404) == .tryNextCandidate)
     #expect(RetryPolicy().disposition(forHTTPStatus: 404, candidatesExhausted: true) == .refreshMetadata)
 }
+
+@Test("cold diagnostics distinguish actual first HTTP request and response")
+func coldDiagnosticsCaptureTransportBoundary() async throws {
+    let transport = RetryTransport([
+        .response(200, ["Content-Type": "text/html"], Data("ok".utf8)),
+    ])
+    let buffer = ColdLaunchDiagnosticBuffer(processLaunchID: "process", maximumEvents: 20)
+    let client = HTTPClient(
+        transport: transport,
+        retryPolicy: RetryPolicy(maximumAttempts: 1, baseDelay: 0, maximumDelay: 0),
+        diagnosticBuffer: buffer
+    )
+    let recorder = ParseTraceRecorder(requestID: "generation-id")
+    var request = retryRequest()
+    request.trace = NetworkTraceContext(requestID: "generation-id", phase: "page", recorder: recorder)
+    _ = try await client.send(request)
+    let events = buffer.snapshot()
+    #expect(events.contains { $0.event == "first_http_request" && $0.taskGenerationID == "generation-id" })
+    #expect(events.contains { $0.event == "first_http_response" && $0.httpStatusCode == 200 })
+    #expect(events.contains { $0.event == "redirect_finished" && $0.redirectCount == 0 })
+}

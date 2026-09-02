@@ -65,14 +65,22 @@ struct HomeView: View {
             }
         }
         .onAppear {
+            model.updateSceneActivity(
+                isActive: scenePhase == .active,
+                phaseName: scenePhase.diagnosticName,
+                autoEnabled: autoClipboardRead,
+                isEditorFocused: inputIsFocused
+            )
             model.noteLifecycleEvent("view_appear")
-            model.checkClipboard(autoEnabled: autoClipboardRead, isEditorFocused: inputIsFocused)
         }
         .onChange(of: scenePhase) { _, phase in
-            if phase == .active {
-                model.noteLifecycleEvent("scene_active")
-                model.checkClipboard(autoEnabled: autoClipboardRead, isEditorFocused: inputIsFocused)
-            }
+            model.updateSceneActivity(
+                isActive: phase == .active,
+                phaseName: phase.diagnosticName,
+                autoEnabled: autoClipboardRead,
+                isEditorFocused: inputIsFocused
+            )
+            model.noteLifecycleEvent("scene_\(phase.diagnosticName)")
         }
     }
 
@@ -169,13 +177,17 @@ struct HomeView: View {
                 .buttonStyle(AppButtonStyle(variant: .secondary))
                 .disabled(model.sourceText.isEmpty && model.result == nil && !model.isLoading)
 
-                Button(model.isLoading ? "正在提取…" : "开始提取") {
+                Button(
+                    model.isWaitingForInternalRetry
+                        ? "立即手动提取"
+                        : (model.isLoading ? "正在提取…" : "开始提取")
+                ) {
                     inputIsFocused = false
                     model.startExtraction()
                 }
                 .buttonStyle(AppButtonStyle(variant: .primary))
                 .disabled(
-                    model.isLoading
+                    (model.isLoading && !model.isWaitingForInternalRetry)
                     || model.sourceText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 )
             }
@@ -247,6 +259,17 @@ struct HomeView: View {
 
     private var appVersion: String {
         Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "—"
+    }
+}
+
+private extension ScenePhase {
+    var diagnosticName: String {
+        switch self {
+        case .active: "active"
+        case .inactive: "inactive"
+        case .background: "background"
+        @unknown default: "unknown"
+        }
     }
 }
 

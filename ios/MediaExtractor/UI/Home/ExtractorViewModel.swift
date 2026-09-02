@@ -10,6 +10,7 @@ final class ExtractorViewModel: ObservableObject {
     @Published private(set) var detectedPlatform: Platform?
     @Published private(set) var result: MediaResult?
     @Published private(set) var isLoading = false
+    @Published private(set) var isWaitingForInternalRetry = false
     @Published private(set) var errorMessage: String?
     @Published private(set) var statusMessage: String?
     @Published private(set) var phaseText = "等待输入"
@@ -34,12 +35,20 @@ final class ExtractorViewModel: ObservableObject {
     private let imageResolutionCache = ImageResolutionCache()
     private var selectedDownloadedImage: DownloadedImage?
     private var activeOperation: Task<Void, Never>?
+    private var clipboardReadinessTask: Task<Void, Never>?
     private var elapsedTask: Task<Void, Never>?
     private var toastTask: Task<Void, Never>?
     private var extractionStartedAt: Date?
     private var operationGate = TaskGenerationGate()
     private var clipboardIngestor = ClipboardIngestor()
     private var pendingClipboardItem: ClipboardExtractionItem?
+    private var latestClipboardObservationID: ClipboardObservationID?
+    private var attemptSequence: ExtractionAttemptSequence
+    private var sceneIsActive = false
+    private var scenePhaseName = "unknown"
+    private var appActiveSince: Date?
+    private var completedInitialClipboardStabilityCheck = false
+    private var clipboardUnavailableRetryUsed = false
     private let lifecycleTrace = ExtractionLifecycleTrace()
     private var successfulPreviewIndices: Set<Int> = []
     private var failedPreviewIndices: Set<Int> = []
@@ -49,11 +58,19 @@ final class ExtractorViewModel: ObservableObject {
 
     init(environment: AppEnvironment) {
         self.environment = environment
+        self.attemptSequence = ExtractionAttemptSequence(
+            processLaunchID: environment.diagnosticBuffer.processLaunchID
+        )
         lifecycleTrace.record(event: "view_model_init")
+        environment.diagnosticBuffer.record(ColdLaunchDiagnosticEvent(
+            event: "view_model_init",
+            networkSessionIdentity: environment.httpClient.networkSessionIdentity
+        ))
     }
 
     deinit {
         activeOperation?.cancel()
+        clipboardReadinessTask?.cancel()
         elapsedTask?.cancel()
         toastTask?.cancel()
     }
@@ -99,10 +116,80 @@ final class ExtractorViewModel: ObservableObject {
             running: activeOperation != nil || isLoading,
             pending: pendingClipboardItem != nil
         )
+        environment.diagnosticBuffer.record(ColdLaunchDiagnosticEvent(
+            event: event,
+            scenePhase: scenePhaseName,
+            appActiveMilliseconds: activeElapsedMilliseconds
+        ))
     }
 
-    func checkClipboard(autoEnabled: Bool, isEditorFocused: Bool = false) {
-        let pasteboard = SystemPasteboardProvider()
+    func updateSceneActivity(
+        isActive: Bool,
+        phaseName: String,
+        autoEnabled: Bool,
+        isEditorFocused: Bool = false
+    ) {
+        sceneIsActive = isActive
+        scenePhaseName = phaseName
+        if isActive {
+            if appActiveSince == nil { appActiveSince = Date() }
+            scheduleClipboardInspection(autoEnabled: autoEnabled, isEditorFocused: isEditorFocused)
+        } else {
+            appActiveSince = nil
+            clipboardReadinessTask?.cancel()
+            clipboardReadinessTask = nil
+        }
+    }
+
+    private func scheduleClipboardInspection(autoEnabled: Bool, isEditorFocused: Bool) {
+        guard sceneIsActive, clipboardReadinessTask == nil else { return }
+        clipboardReadinessTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            await Task.yield()
+            guard !Task.isCancelled, sceneIsActive else { return }
+            let initial = SystemPasteboardProvider.snapshot()
+            var selection = ClipboardStabilitySelection(
+                snapshot: initial,
+                isStable: initial.hasReadableText,
+                usedLatestObservation: false
+            )
+            if !completedInitialClipboardStabilityCheck {
+                do {
+                    try await Task.sleep(nanoseconds: 120_000_000)
+                } catch {
+                    return
+                }
+                guard !Task.isCancelled, sceneIsActive else { return }
+                selection = ClipboardStabilityPolicy.select(
+                    initial: initial,
+                    confirmation: SystemPasteboardProvider.snapshot()
+                )
+                completedInitialClipboardStabilityCheck = true
+                environment.diagnosticBuffer.record(ColdLaunchDiagnosticEvent(
+                    event: "clipboard_stability_confirmed",
+                    clipboardObservationID: "\(selection.snapshot.changeCount)",
+                    scenePhase: scenePhaseName,
+                    appActiveMilliseconds: activeElapsedMilliseconds,
+                    rawInputLength: selection.snapshot.string?.count,
+                    rawInputHash: selection.snapshot.string.map(ColdLaunchDiagnosticBuffer.hash),
+                    note: selection.isStable ? "stable" : (selection.usedLatestObservation ? "usedLatest" : "initialReadable")
+                ))
+            }
+            clipboardReadinessTask = nil
+            inspectClipboard(
+                selection.snapshot,
+                autoEnabled: autoEnabled,
+                isEditorFocused: isEditorFocused
+            )
+            startPendingClipboardIfNeeded()
+        }
+    }
+
+    private func inspectClipboard(
+        _ pasteboard: ClipboardSnapshot,
+        autoEnabled: Bool,
+        isEditorFocused: Bool
+    ) {
         lifecycleTrace.record(
             event: "clipboard_observation_start",
             observation: pasteboard.changeCount,
@@ -126,6 +213,7 @@ final class ExtractorViewModel: ObservableObject {
         }
         switch outcome {
         case let .autoExtract(item):
+            latestClipboardObservationID = item.observationID
             clipboardIngestor.markAutoAttempt(item)
             sourceText = item.sourceText
             detectPlatform()
@@ -148,6 +236,7 @@ final class ExtractorViewModel: ObservableObject {
             showToast("已从剪贴板识别链接并开始提取")
             startExtraction(rawInput: item.sourceText, trigger: .clipboardAuto(item))
         case let .queued(item):
+            latestClipboardObservationID = item.observationID
             pendingClipboardItem = item
             lifecycleTrace.record(
                 event: "auto_request_pending",
@@ -159,6 +248,7 @@ final class ExtractorViewModel: ObservableObject {
             )
             showToast("已记录新的剪贴板链接，将在当前任务结束后提取")
         case let .unsupported(observationID):
+            latestClipboardObservationID = observationID
             pendingClipboardItem = nil
             lifecycleTrace.record(
                 event: "clipboard_unsupported",
@@ -168,10 +258,45 @@ final class ExtractorViewModel: ObservableObject {
             )
         case .readUnavailable:
             lifecycleTrace.record(event: "clipboard_read_unavailable", observation: pasteboard.changeCount)
+            scheduleClipboardUnavailableRecheck(
+                autoEnabled: autoEnabled,
+                isEditorFocused: isEditorFocused,
+                observation: pasteboard.changeCount
+            )
         case .unchanged:
             lifecycleTrace.record(event: "clipboard_observation_unchanged", observation: pasteboard.changeCount)
         case .ignored:
             lifecycleTrace.record(event: "clipboard_observation_ignored", observation: pasteboard.changeCount)
+        }
+    }
+
+    private func scheduleClipboardUnavailableRecheck(
+        autoEnabled: Bool,
+        isEditorFocused: Bool,
+        observation: Int
+    ) {
+        guard autoEnabled, sceneIsActive, !clipboardUnavailableRetryUsed else { return }
+        clipboardUnavailableRetryUsed = true
+        environment.diagnosticBuffer.record(ColdLaunchDiagnosticEvent(
+            event: "clipboard_readiness_recheck_scheduled",
+            clipboardObservationID: "\(observation)",
+            scenePhase: scenePhaseName,
+            appActiveMilliseconds: activeElapsedMilliseconds,
+            note: "backoff_150ms"
+        ))
+        clipboardReadinessTask = Task { @MainActor [weak self] in
+            do {
+                try await Task.sleep(nanoseconds: 150_000_000)
+            } catch {
+                return
+            }
+            guard let self, self.sceneIsActive else { return }
+            self.clipboardReadinessTask = nil
+            self.inspectClipboard(
+                SystemPasteboardProvider.snapshot(),
+                autoEnabled: autoEnabled,
+                isEditorFocused: isEditorFocused
+            )
         }
     }
 
@@ -208,20 +333,43 @@ final class ExtractorViewModel: ObservableObject {
     }
 
     private func startExtraction(rawInput: String, trigger: ExtractionTrigger) {
+        if trigger.isManual {
+            clipboardReadinessTask?.cancel()
+            clipboardReadinessTask = nil
+            isWaitingForInternalRetry = false
+        }
+        if !trigger.isManual, !sceneIsActive {
+            if let item = trigger.clipboardItem { pendingClipboardItem = item }
+            environment.diagnosticBuffer.record(ColdLaunchDiagnosticEvent(
+                event: "auto_waiting_for_active_scene",
+                clipboardObservationID: ColdLaunchDiagnosticBuffer.observationDescription(trigger.clipboardItem?.observationID),
+                scenePhase: scenePhaseName
+            ))
+            return
+        }
         activeOperation?.cancel()
         let generation = operationGate.begin()
+        let attempt = beginAttempt(trigger: trigger, generation: generation)
+        let candidate = urlExtractor.extractFirstSupportedURL(from: rawInput)
         lifecycleTrace.record(
             event: "actual_extraction_start",
-            trigger: trigger.label,
+            trigger: attempt.source.rawValue,
             taskID: generation,
-            observation: trigger.clipboardItem?.observationID.changeCount,
-            host: urlExtractor.extractFirstSupportedURL(from: rawInput).map(PlatformRouter.normalizedHost),
+            observation: attempt.clipboardObservationID?.changeCount,
+            host: candidate.map(PlatformRouter.normalizedHost),
             running: true,
             pending: pendingClipboardItem != nil
         )
+        recordAttemptEvent(
+            event: "actual_extraction_start",
+            attempt: attempt,
+            rawInput: rawInput,
+            candidate: candidate,
+            note: showsWebFallback ? "webFallbackVisible" : "webFallbackInactive"
+        )
         activeOperation = Task { @MainActor [weak self] in
             guard let self else { return }
-            await self.performExtraction(rawInput: rawInput, trigger: trigger, generation: generation)
+            await self.performExtraction(rawInput: rawInput, trigger: trigger, attempt: attempt)
         }
     }
 
@@ -230,6 +378,7 @@ final class ExtractorViewModel: ObservableObject {
         activeOperation?.cancel()
         activeOperation = nil
         operationGate.invalidate()
+        isWaitingForInternalRetry = false
         stopElapsedTimer()
         isLoading = false
         phaseText = "已取消"
@@ -242,8 +391,9 @@ final class ExtractorViewModel: ObservableObject {
     private func performExtraction(
         rawInput: String,
         trigger: ExtractionTrigger,
-        generation: UUID
+        attempt: ExtractionAttemptIdentity
     ) async {
+        let generation = attempt.taskGenerationID
         startElapsedTimer()
         isLoading = true
         errorMessage = nil
@@ -264,21 +414,18 @@ final class ExtractorViewModel: ObservableObject {
             statusMessage = "正在解析 \(detectedPlatform?.displayName ?? "媒体") 页面"
             lifecycleTrace.record(
                 event: "provider_start",
-                trigger: trigger.label,
+                trigger: attempt.source.rawValue,
                 taskID: generation,
                 observation: trigger.clipboardItem?.observationID.changeCount,
                 host: PlatformRouter.normalizedHost(url),
                 running: true,
                 pending: pendingClipboardItem != nil
             )
-            lifecycleTrace.record(
-                event: "first_request_start",
-                trigger: trigger.label,
-                taskID: generation,
-                observation: trigger.clipboardItem?.observationID.changeCount,
-                host: PlatformRouter.normalizedHost(url),
-                running: true,
-                pending: pendingClipboardItem != nil
+            recordAttemptEvent(
+                event: "provider_started",
+                attempt: attempt,
+                rawInput: rawInput,
+                candidate: url
             )
             let parsed = try await environment.extractor.extract(
                 from: rawInput,
@@ -296,25 +443,55 @@ final class ExtractorViewModel: ObservableObject {
             if let item = trigger.clipboardItem { clipboardIngestor.markAutoAttemptCompleted(item) }
             lifecycleTrace.record(
                 event: "success",
-                trigger: trigger.label,
+                trigger: attempt.source.rawValue,
                 taskID: generation,
                 observation: trigger.clipboardItem?.observationID.changeCount,
                 host: PlatformRouter.normalizedHost(parsed.resolvedURL),
                 running: false,
                 pending: pendingClipboardItem != nil
             )
+            recordAttemptEvent(
+                event: "attempt_success",
+                attempt: attempt,
+                rawInput: rawInput,
+                candidate: parsed.resolvedURL,
+                resultMediaCount: parsed.images.count + parsed.videos.count
+            )
             preparePlayer()
         } catch {
             guard operationGate.accepts(generation) else { return }
+            let failureStage = ColdLaunchFailureStage.classify(error)
+            recordAttemptEvent(
+                event: "attempt_failure",
+                attempt: attempt,
+                rawInput: rawInput,
+                candidate: supportedURLCandidate,
+                failureStage: failureStage,
+                failureErrorType: TraceSanitizer.safeReason(error)
+            )
+            if let item = trigger.clipboardItem,
+               ColdLaunchRetryPolicy.shouldRetry(
+                    error: error,
+                    attempt: attempt,
+                    isCurrentGeneration: true,
+                    latestClipboardObservationID: latestClipboardObservationID
+               ) {
+                errorMessage = nil
+                isWaitingForInternalRetry = true
+                phaseText = "正在重试"
+                statusMessage = "首次自动提取未完成，正在自动重试"
+                scheduleInternalRetry(rawInput: rawInput, item: item)
+                return
+            }
             if !ExtractionTaskOutcomePolicy.shouldPresentFailure(
                 isCurrent: true,
-                isCancelled: Task.isCancelled
+                isCancelled: Task.isCancelled || failureStage == .cancellation
             ) {
                 phaseText = "已取消"
                 statusMessage = "任务已取消"
                 lifecycleTrace.record(
                     event: "cancel",
-                    trigger: trigger.label,
+                    trigger: attempt.source.rawValue,
                     taskID: generation,
                     observation: trigger.clipboardItem?.observationID.changeCount,
                     running: false,
@@ -327,7 +504,7 @@ final class ExtractorViewModel: ObservableObject {
                 if let item = trigger.clipboardItem { clipboardIngestor.markAutoAttemptCompleted(item) }
                 lifecycleTrace.record(
                     event: "failure",
-                    trigger: trigger.label,
+                    trigger: attempt.source.rawValue,
                     taskID: generation,
                     observation: trigger.clipboardItem?.observationID.changeCount,
                     host: supportedURLCandidate.map(PlatformRouter.normalizedHost),
@@ -339,9 +516,128 @@ final class ExtractorViewModel: ObservableObject {
         }
         guard operationGate.accepts(generation) else { return }
         stopElapsedTimer()
+        isWaitingForInternalRetry = false
         isLoading = false
         activeOperation = nil
         startPendingClipboardIfNeeded()
+    }
+
+    private func scheduleInternalRetry(rawInput: String, item: ClipboardExtractionItem) {
+        let generation = operationGate.begin()
+        let attempt = attemptSequence.beginInternalRetry(generation: generation, item: item)
+        recordAttemptEvent(
+            event: "internal_retry_scheduled",
+            attempt: attempt,
+            rawInput: rawInput,
+            candidate: URL(string: item.supportedURLKey),
+            note: "backoff_350ms"
+        )
+        activeOperation = Task { @MainActor [weak self] in
+            do {
+                try await Task.sleep(nanoseconds: 350_000_000)
+            } catch {
+                return
+            }
+            guard let self, self.operationGate.accepts(generation) else { return }
+            guard self.sceneIsActive,
+                  ColdLaunchRetryPolicy.ownsLatestObservation(
+                    original: item.observationID,
+                    latest: self.latestClipboardObservationID,
+                    isCurrentGeneration: true
+                  )
+            else {
+                self.recordAttemptEvent(
+                    event: "internal_retry_superseded",
+                    attempt: attempt,
+                    rawInput: rawInput,
+                    candidate: URL(string: item.supportedURLKey),
+                    note: self.sceneIsActive ? "newClipboardObservation" : "sceneInactive"
+                )
+                self.stopElapsedTimer()
+                self.isWaitingForInternalRetry = false
+                self.isLoading = false
+                self.activeOperation = nil
+                self.phaseText = "等待新的链接"
+                self.statusMessage = self.pendingClipboardItem == nil ? "自动重试已停止" : "正在处理最新剪贴板链接"
+                self.startPendingClipboardIfNeeded()
+                return
+            }
+            self.recordAttemptEvent(
+                event: "internal_retry_started",
+                attempt: attempt,
+                rawInput: rawInput,
+                candidate: URL(string: item.supportedURLKey)
+            )
+            self.isWaitingForInternalRetry = false
+            await self.performExtraction(
+                rawInput: rawInput,
+                trigger: .internalAutoRetry(item),
+                attempt: attempt
+            )
+        }
+    }
+
+    private func beginAttempt(
+        trigger: ExtractionTrigger,
+        generation: UUID
+    ) -> ExtractionAttemptIdentity {
+        switch trigger {
+        case .manual:
+            return attemptSequence.beginManual(generation: generation)
+        case let .clipboardAuto(item):
+            return attemptSequence.beginClipboardAuto(generation: generation, item: item)
+        case let .internalAutoRetry(item):
+            return attemptSequence.beginInternalRetry(generation: generation, item: item)
+        }
+    }
+
+    private func recordAttemptEvent(
+        event: String,
+        attempt: ExtractionAttemptIdentity,
+        rawInput: String,
+        candidate: URL?,
+        failureStage: ColdLaunchFailureStage? = nil,
+        failureErrorType: String? = nil,
+        resultMediaCount: Int? = nil,
+        note: String? = nil
+    ) {
+        environment.diagnosticBuffer.record(ColdLaunchDiagnosticEvent(
+            event: event,
+            attemptSource: attempt.source,
+            attemptNumber: attempt.attemptNumber,
+            taskGenerationID: attempt.taskGenerationID.uuidString,
+            clipboardObservationID: ColdLaunchDiagnosticBuffer.observationDescription(attempt.clipboardObservationID),
+            scenePhase: scenePhaseName,
+            appActiveMilliseconds: activeElapsedMilliseconds,
+            rawInputLength: rawInput.count,
+            rawInputHash: ColdLaunchDiagnosticBuffer.hash(rawInput),
+            supportedHost: candidate.map(PlatformRouter.normalizedHost),
+            supportedURLHash: candidate.map { ColdLaunchDiagnosticBuffer.hash($0.absoluteString) },
+            networkSessionIdentity: environment.httpClient.networkSessionIdentity,
+            failureStage: failureStage,
+            failureErrorType: failureErrorType,
+            resultMediaCount: resultMediaCount,
+            note: note
+        ))
+    }
+
+    private var activeElapsedMilliseconds: Int? {
+        appActiveSince.map { max(0, Int(Date().timeIntervalSince($0) * 1_000)) }
+    }
+
+    func copyColdLaunchDiagnostics() {
+        UIPasteboard.general.string = environment.diagnosticBuffer.exportText()
+        showToast("脱敏诊断日志已复制")
+    }
+
+    func clearColdLaunchDiagnostics() {
+        environment.diagnosticBuffer.clear()
+        environment.diagnosticBuffer.record(ColdLaunchDiagnosticEvent(
+            event: "diagnostic_buffer_cleared",
+            scenePhase: scenePhaseName,
+            appActiveMilliseconds: activeElapsedMilliseconds
+        ))
+        showToast("诊断日志已清空")
     }
 
     func applyWebSnapshot(_ snapshot: WebPageSnapshot) {
@@ -711,6 +1007,7 @@ final class ExtractorViewModel: ObservableObject {
         detectedPlatform = nil
         result = nil
         isLoading = false
+        isWaitingForInternalRetry = false
         errorMessage = nil
         statusMessage = nil
         phaseText = "等待输入"
@@ -892,17 +1189,18 @@ final class ExtractorViewModel: ObservableObject {
 private enum ExtractionTrigger {
     case manual
     case clipboardAuto(ClipboardExtractionItem)
+    case internalAutoRetry(ClipboardExtractionItem)
 
-    var label: String {
-        switch self {
-        case .manual: "manual"
-        case .clipboardAuto: "clipboard_auto"
-        }
+    var isManual: Bool {
+        guard case .manual = self else { return false }
+        return true
     }
 
     var clipboardItem: ClipboardExtractionItem? {
-        guard case let .clipboardAuto(item) = self else { return nil }
-        return item
+        switch self {
+        case .manual: nil
+        case let .clipboardAuto(item), let .internalAutoRetry(item): item
+        }
     }
 }
 
@@ -910,4 +1208,13 @@ private struct SystemPasteboardProvider: PasteboardProviding {
     var hasStrings: Bool { UIPasteboard.general.hasStrings }
     var changeCount: Int { UIPasteboard.general.changeCount }
     var string: String? { UIPasteboard.general.string }
+
+    static func snapshot() -> ClipboardSnapshot {
+        let pasteboard = UIPasteboard.general
+        return ClipboardSnapshot(
+            hasStrings: pasteboard.hasStrings,
+            changeCount: pasteboard.changeCount,
+            string: pasteboard.string
+        )
+    }
 }

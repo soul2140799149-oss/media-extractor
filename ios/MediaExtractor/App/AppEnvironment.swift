@@ -3,6 +3,7 @@ import Combine
 
 @MainActor
 public final class AppEnvironment: ObservableObject {
+    public let diagnosticBuffer: ColdLaunchDiagnosticBuffer
     public let httpClient: HTTPClient
     public let extractor: MediaExtractor
     public let imageDownloader: ImageDownloader
@@ -12,9 +13,11 @@ public final class AppEnvironment: ObservableObject {
     public let xiaohongshuProvider: XiaohongshuProvider
 
     public init() {
-        let client = HTTPClient()
+        let diagnosticBuffer = ColdLaunchDiagnosticBuffer(maximumEvents: 100)
+        let client = HTTPClient(diagnosticBuffer: diagnosticBuffer)
         let douyin = DouyinProvider(client: client)
         let xiaohongshu = XiaohongshuProvider(client: client)
+        self.diagnosticBuffer = diagnosticBuffer
         self.httpClient = client
         self.douyinProvider = douyin
         self.xiaohongshuProvider = xiaohongshu
