@@ -2,7 +2,7 @@ import Foundation
 
 public struct URLExtractor: Sendable {
     private static let expression = try! NSRegularExpression(
-        pattern: #"https?://[^\s<>\"'\u3000]+"#,
+        pattern: #"https?://[^\s<>\"'\u3000，。；：！？、》】」』”’]+"#,
         options: [.caseInsensitive]
     )
     private static let trailingPunctuation = Set(
