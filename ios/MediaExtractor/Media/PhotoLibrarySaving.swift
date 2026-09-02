@@ -3,17 +3,20 @@ import Foundation
 public protocol PhotoLibrarySaving: Sendable {
     func authorizationState() async -> PhotoAuthorizationState
     func requestAddOnlyAuthorization() async -> PhotoAuthorizationState
-    func saveImage(_ image: DownloadedImage, index: Int) async throws
+    func saveImage(_ image: DownloadedImage, index: Int, creationDate: Date) async throws
     func saveVideo(_ video: DownloadedVideo) async throws
 }
 
 public extension PhotoLibrarySaving {
-    func saveImages(_ images: [DownloadedImage]) async -> PhotoSaveBatchResult {
+    func saveImages(
+        _ images: [DownloadedImage],
+        batchCreationDate: Date = Date()
+    ) async -> PhotoSaveBatchResult {
         var failures: [PhotoSaveFailure] = []
         var successCount = 0
         for (index, image) in images.enumerated() {
             do {
-                try await saveImage(image, index: index)
+                try await saveImage(image, index: index, creationDate: batchCreationDate)
                 successCount += 1
             } catch {
                 failures.append(PhotoSaveFailure(

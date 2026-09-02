@@ -23,24 +23,25 @@ public actor PhotoLibrarySaver: PhotoLibrarySaving {
         return Self.mapAuthorization(status)
     }
 
-    public func saveImage(_ image: DownloadedImage, index: Int) async throws {
+    public func saveImage(_ image: DownloadedImage, index: Int, creationDate: Date) async throws {
         try await requireAuthorization()
         let direct = try normalizer.normalize(image, index: index)
         defer { normalizer.cleanup(direct) }
         do {
-            try await savePhotoFile(direct.fileURL)
+            try await savePhotoFile(direct.fileURL, creationDate: creationDate)
         } catch {
             guard direct.actualUTI.lowercased() == "public.heic"
                     || direct.actualUTI.lowercased() == "public.heif" else { throw error }
             let fallback = try normalizer.normalize(image, index: index, forceJPEG: true)
             defer { normalizer.cleanup(fallback) }
-            try await savePhotoFile(fallback.fileURL)
+            try await savePhotoFile(fallback.fileURL, creationDate: creationDate)
         }
     }
 
-    private func savePhotoFile(_ fileURL: URL) async throws {
+    private func savePhotoFile(_ fileURL: URL, creationDate: Date) async throws {
         try await performChanges {
             let request = PHAssetCreationRequest.forAsset()
+            request.creationDate = creationDate
             let options = PHAssetResourceCreationOptions()
             options.shouldMoveFile = false
             options.originalFilename = fileURL.lastPathComponent

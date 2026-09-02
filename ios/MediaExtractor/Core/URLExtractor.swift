@@ -6,7 +6,7 @@ public struct URLExtractor: Sendable {
         options: [.caseInsensitive]
     )
     private static let trailingPunctuation = Set(
-        ".,;:!?)]}>\"'，。；：！？、）》】」』》《”’　"
+        "，。；：！？、》】」』”’　"
     )
 
     private let router: PlatformRouter
@@ -20,10 +20,13 @@ public struct URLExtractor: Sendable {
         guard let first = candidates.first else {
             throw MediaError.invalidURL("没有找到 http 或 https 分享链接。")
         }
-        for candidate in candidates where (try? router.identify(candidate)) != nil {
-            return candidate
+        return extractFirstSupportedURL(from: text) ?? first
+    }
+
+    public func extractFirstSupportedURL(from text: String) -> URL? {
+        extractURLs(from: text).first { candidate in
+            (try? router.identify(candidate)) != nil
         }
-        return first
     }
 
     public func extractURLs(from text: String) -> [URL] {

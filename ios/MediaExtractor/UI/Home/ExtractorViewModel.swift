@@ -37,16 +37,19 @@ final class ExtractorViewModel: ObservableObject {
     private var elapsedTask: Task<Void, Never>?
     private var toastTask: Task<Void, Never>?
     private var extractionStartedAt: Date?
-    private var operationGeneration = UUID()
+    private var operationGate = TaskGenerationGate()
     private var clipboardIngestor = ClipboardIngestor()
     private var pendingClipboardItem: ClipboardExtractionItem?
+    private let lifecycleTrace = ExtractionLifecycleTrace()
     private var successfulPreviewIndices: Set<Int> = []
     private var failedPreviewIndices: Set<Int> = []
     private var usesPreviewFixture = false
     private(set) var fallbackURL: URL?
+    private(set) var supportedURLCandidate: URL?
 
     init(environment: AppEnvironment) {
         self.environment = environment
+        lifecycleTrace.record(event: "view_model_init")
     }
 
     deinit {
@@ -90,33 +93,93 @@ final class ExtractorViewModel: ObservableObject {
         detectPlatform()
     }
 
+    func noteLifecycleEvent(_ event: String) {
+        lifecycleTrace.record(
+            event: event,
+            running: activeOperation != nil || isLoading,
+            pending: pendingClipboardItem != nil
+        )
+    }
+
     func checkClipboard(autoEnabled: Bool, isEditorFocused: Bool = false) {
+        let pasteboard = SystemPasteboardProvider()
+        lifecycleTrace.record(
+            event: "clipboard_observation_start",
+            observation: pasteboard.changeCount,
+            running: activeOperation != nil || isLoading,
+            pending: pendingClipboardItem != nil
+        )
         let outcome = clipboardIngestor.inspect(
-            SystemPasteboardProvider(),
+            pasteboard,
             autoReadEnabled: autoEnabled,
-            isBusy: isLoading,
+            isBusy: activeOperation != nil || isLoading,
             currentText: sourceText,
             isEditorFocused: isEditorFocused
         )
+        if outcome != .readUnavailable, outcome != .unchanged {
+            lifecycleTrace.record(
+                event: "clipboard_read_complete",
+                observation: pasteboard.changeCount,
+                running: activeOperation != nil || isLoading,
+                pending: pendingClipboardItem != nil
+            )
+        }
         switch outcome {
         case let .autoExtract(item):
             clipboardIngestor.markAutoAttempt(item)
             sourceText = item.sourceText
             detectPlatform()
+            lifecycleTrace.record(
+                event: "supported_url_candidate_found",
+                trigger: "clipboard_auto",
+                observation: item.observationID.changeCount,
+                host: supportedURLCandidate.map(PlatformRouter.normalizedHost),
+                running: false,
+                pending: false
+            )
+            lifecycleTrace.record(
+                event: "auto_request_scheduled",
+                trigger: "clipboard_auto",
+                observation: item.observationID.changeCount,
+                host: supportedURLCandidate.map(PlatformRouter.normalizedHost),
+                running: false,
+                pending: false
+            )
             showToast("已从剪贴板识别链接并开始提取")
-            startExtraction()
+            startExtraction(rawInput: item.sourceText, trigger: .clipboardAuto(item))
         case let .queued(item):
             pendingClipboardItem = item
+            lifecycleTrace.record(
+                event: "auto_request_pending",
+                trigger: "clipboard_auto",
+                observation: item.observationID.changeCount,
+                host: URL(string: item.supportedURLKey).map(PlatformRouter.normalizedHost),
+                running: true,
+                pending: true
+            )
             showToast("已记录新的剪贴板链接，将在当前任务结束后提取")
-        default:
-            break
+        case let .unsupported(observationID):
+            pendingClipboardItem = nil
+            lifecycleTrace.record(
+                event: "clipboard_unsupported",
+                observation: observationID.changeCount,
+                running: activeOperation != nil || isLoading,
+                pending: false
+            )
+        case .readUnavailable:
+            lifecycleTrace.record(event: "clipboard_read_unavailable", observation: pasteboard.changeCount)
+        case .unchanged:
+            lifecycleTrace.record(event: "clipboard_observation_unchanged", observation: pasteboard.changeCount)
+        case .ignored:
+            lifecycleTrace.record(event: "clipboard_observation_ignored", observation: pasteboard.changeCount)
         }
     }
 
     func applyExplicitPaste(_ text: String) {
+        lifecycleTrace.record(event: "explicit_paste_received", trigger: "manual")
         sourceText = text
         detectPlatform()
-        startExtraction()
+        startExtraction(rawInput: sourceText, trigger: .manual)
     }
 
     func clearSource() {
@@ -129,38 +192,58 @@ final class ExtractorViewModel: ObservableObject {
     }
 
     func detectPlatform() {
-        guard let url = try? urlExtractor.extractFirstURL(from: sourceText) else {
+        guard let url = urlExtractor.extractFirstSupportedURL(from: sourceText) else {
+            supportedURLCandidate = nil
             detectedPlatform = nil
             fallbackURL = nil
             return
         }
+        supportedURLCandidate = url
         fallbackURL = url
         detectedPlatform = try? router.identify(url)
     }
 
     func startExtraction() {
+        startExtraction(rawInput: sourceText, trigger: .manual)
+    }
+
+    private func startExtraction(rawInput: String, trigger: ExtractionTrigger) {
         activeOperation?.cancel()
-        let generation = UUID()
-        operationGeneration = generation
+        let generation = operationGate.begin()
+        lifecycleTrace.record(
+            event: "actual_extraction_start",
+            trigger: trigger.label,
+            taskID: generation,
+            observation: trigger.clipboardItem?.observationID.changeCount,
+            host: urlExtractor.extractFirstSupportedURL(from: rawInput).map(PlatformRouter.normalizedHost),
+            running: true,
+            pending: pendingClipboardItem != nil
+        )
         activeOperation = Task { @MainActor [weak self] in
             guard let self else { return }
-            await self.performExtraction(generation: generation)
+            await self.performExtraction(rawInput: rawInput, trigger: trigger, generation: generation)
         }
     }
 
     func cancelActiveOperation() {
+        let cancelledGeneration = operationGate.current
         activeOperation?.cancel()
         activeOperation = nil
-        operationGeneration = UUID()
+        operationGate.invalidate()
         stopElapsedTimer()
         isLoading = false
         phaseText = "已取消"
         statusMessage = "任务已取消"
+        lifecycleTrace.record(event: "cancel", taskID: cancelledGeneration, running: false, pending: pendingClipboardItem != nil)
         showToast("任务已取消")
         startPendingClipboardIfNeeded()
     }
 
-    private func performExtraction(generation: UUID) async {
+    private func performExtraction(
+        rawInput: String,
+        trigger: ExtractionTrigger,
+        generation: UUID
+    ) async {
         startElapsedTimer()
         isLoading = true
         errorMessage = nil
@@ -171,17 +254,38 @@ final class ExtractorViewModel: ObservableObject {
         player?.pause()
         player = nil
         do {
-            let url = try urlExtractor.extractFirstURL(from: sourceText)
+            guard let url = urlExtractor.extractFirstSupportedURL(from: rawInput) else {
+                throw MediaError.unsupportedURL
+            }
+            supportedURLCandidate = url
             fallbackURL = url
             detectedPlatform = try router.identify(url)
             phaseText = "正在解析"
             statusMessage = "正在解析 \(detectedPlatform?.displayName ?? "媒体") 页面"
+            lifecycleTrace.record(
+                event: "provider_start",
+                trigger: trigger.label,
+                taskID: generation,
+                observation: trigger.clipboardItem?.observationID.changeCount,
+                host: PlatformRouter.normalizedHost(url),
+                running: true,
+                pending: pendingClipboardItem != nil
+            )
+            lifecycleTrace.record(
+                event: "first_request_start",
+                trigger: trigger.label,
+                taskID: generation,
+                observation: trigger.clipboardItem?.observationID.changeCount,
+                host: PlatformRouter.normalizedHost(url),
+                running: true,
+                pending: pendingClipboardItem != nil
+            )
             let parsed = try await environment.extractor.extract(
-                from: sourceText,
+                from: rawInput,
                 requestID: generation.uuidString
             )
             try Task.checkCancellation()
-            guard generation == operationGeneration else { return }
+            guard operationGate.accepts(generation) else { return }
             await imageResolutionCache.removeAll()
             result = parsed
             selectedImageIndex = 0
@@ -189,19 +293,51 @@ final class ExtractorViewModel: ObservableObject {
             selectedVideoAssetIndex = 0
             phaseText = "解析完成"
             statusMessage = "解析完成"
+            if let item = trigger.clipboardItem { clipboardIngestor.markAutoAttemptCompleted(item) }
+            lifecycleTrace.record(
+                event: "success",
+                trigger: trigger.label,
+                taskID: generation,
+                observation: trigger.clipboardItem?.observationID.changeCount,
+                host: PlatformRouter.normalizedHost(parsed.resolvedURL),
+                running: false,
+                pending: pendingClipboardItem != nil
+            )
             preparePlayer()
         } catch {
-            guard generation == operationGeneration else { return }
-            if Task.isCancelled {
+            guard operationGate.accepts(generation) else { return }
+            if !ExtractionTaskOutcomePolicy.shouldPresentFailure(
+                isCurrent: true,
+                isCancelled: Task.isCancelled
+            ) {
                 phaseText = "已取消"
                 statusMessage = "任务已取消"
+                lifecycleTrace.record(
+                    event: "cancel",
+                    trigger: trigger.label,
+                    taskID: generation,
+                    observation: trigger.clipboardItem?.observationID.changeCount,
+                    running: false,
+                    pending: pendingClipboardItem != nil
+                )
             } else {
                 errorMessage = "解析失败：" + userFacingMessage(for: error)
                 phaseText = "解析失败"
                 statusMessage = "直接解析失败，可使用浏览器回退"
+                if let item = trigger.clipboardItem { clipboardIngestor.markAutoAttemptCompleted(item) }
+                lifecycleTrace.record(
+                    event: "failure",
+                    trigger: trigger.label,
+                    taskID: generation,
+                    observation: trigger.clipboardItem?.observationID.changeCount,
+                    host: supportedURLCandidate.map(PlatformRouter.normalizedHost),
+                    reason: TraceSanitizer.safeReason(error),
+                    running: false,
+                    pending: pendingClipboardItem != nil
+                )
             }
         }
-        guard generation == operationGeneration else { return }
+        guard operationGate.accepts(generation) else { return }
         stopElapsedTimer()
         isLoading = false
         activeOperation = nil
@@ -210,7 +346,7 @@ final class ExtractorViewModel: ObservableObject {
 
     func applyWebSnapshot(_ snapshot: WebPageSnapshot) {
         guard let platform = detectedPlatform else { return }
-        operationGeneration = UUID()
+        operationGate.invalidate()
         Task { await imageResolutionCache.removeAll() }
         do {
             result = try environment.parseWebSnapshot(snapshot, platform: platform)
@@ -241,7 +377,7 @@ final class ExtractorViewModel: ObservableObject {
     func loadSelectedPreview() async {
         if usesPreviewFixture { return }
         guard let result, result.images.indices.contains(selectedImageIndex) else { return }
-        let generation = operationGeneration
+        let generation = operationGate.current
         let index = selectedImageIndex
         let asset = result.images[index]
         setImageResolutionState(.resolving, at: index)
@@ -272,7 +408,7 @@ final class ExtractorViewModel: ObservableObject {
                 }
             }
             try Task.checkCancellation()
-            guard generation == operationGeneration, index == selectedImageIndex else { return }
+            guard operationGate.accepts(generation), index == selectedImageIndex else { return }
             selectedDownloadedImage = resolution.value
             if let cgImage = imageProcessor.downsample(data: resolution.value.data, maximumPixelSize: 1600) {
                 previewImage = UIImage(cgImage: cgImage)
@@ -292,7 +428,7 @@ final class ExtractorViewModel: ObservableObject {
                 metadataRefreshed: resolution.metadataRefreshed
             )
         } catch {
-            if !Task.isCancelled, generation == operationGeneration, index == selectedImageIndex {
+            if !Task.isCancelled, operationGate.accepts(generation), index == selectedImageIndex {
                 failedPreviewIndices.insert(index)
                 successfulPreviewIndices.remove(index)
                 previewErrorMessage = "预览载入失败：" + userFacingMessage(for: error)
@@ -321,8 +457,7 @@ final class ExtractorViewModel: ObservableObject {
 
     func saveCurrentImage() {
         activeOperation?.cancel()
-        let generation = UUID()
-        operationGeneration = generation
+        let generation = operationGate.begin()
         activeOperation = Task { @MainActor [weak self] in
             guard let self, let result, result.images.indices.contains(selectedImageIndex) else { return }
             isLoading = true
@@ -349,21 +484,25 @@ final class ExtractorViewModel: ObservableObject {
                     downloaded = resolution.value
                     await imageResolutionCache.insert(downloaded, for: asset)
                 }
-                try await environment.photoSaver.saveImage(downloaded, index: selectedImageIndex)
-                guard generation == operationGeneration else { return }
+                try await environment.photoSaver.saveImage(
+                    downloaded,
+                    index: selectedImageIndex,
+                    creationDate: Date()
+                )
+                guard operationGate.accepts(generation) else { return }
                 updateDebugImageCandidate(downloaded.candidate, asset: asset, purpose: "save", failures: [])
                 setImageResolutionState(.resolvedOriginal, at: selectedImageIndex)
                 phaseText = "保存完成"
                 statusMessage = "图片已由 PhotoKit 确认保存"
                 showToast("图片 \(selectedImageIndex + 1) 已保存")
             } catch {
-                guard generation == operationGeneration else { return }
+                guard operationGate.accepts(generation) else { return }
                 errorMessage = "图片保存失败：" + userFacingMessage(for: error)
                 setImageResolutionState(.failed, at: selectedImageIndex)
                 phaseText = "保存失败"
                 statusMessage = "图片保存失败"
             }
-            if generation == operationGeneration {
+            if operationGate.accepts(generation) {
                 isLoading = false
                 activeOperation = nil
             }
@@ -372,13 +511,13 @@ final class ExtractorViewModel: ObservableObject {
 
     func saveAllImages() {
         activeOperation?.cancel()
-        let generation = UUID()
-        operationGeneration = generation
+        let generation = operationGate.begin()
         activeOperation = Task { @MainActor [weak self] in
             guard let self, let result else { return }
             isLoading = true
             errorMessage = nil
             phaseText = "正在批量保存"
+            let batchSaveTimestamp = Date()
             var failures: [PhotoSaveFailure] = []
             var successes = 0
             for (index, asset) in result.images.enumerated() {
@@ -400,7 +539,11 @@ final class ExtractorViewModel: ObservableObject {
                         downloaded = resolution.value
                         await imageResolutionCache.insert(downloaded, for: asset)
                     }
-                    try await environment.photoSaver.saveImage(downloaded, index: index)
+                    try await environment.photoSaver.saveImage(
+                        downloaded,
+                        index: index,
+                        creationDate: batchSaveTimestamp
+                    )
                     updateDebugImageCandidate(downloaded.candidate, asset: asset, purpose: "save", failures: [])
                     setImageResolutionState(.resolvedOriginal, at: index)
                     successes += 1
@@ -409,7 +552,7 @@ final class ExtractorViewModel: ObservableObject {
                     failures.append(.init(index: index, identifier: asset.id, message: userFacingMessage(for: error)))
                 }
             }
-            guard generation == operationGeneration else { return }
+            guard operationGate.accepts(generation) else { return }
             let summary = PhotoSaveBatchResult(
                 total: result.images.count,
                 successCount: successes,
@@ -467,8 +610,7 @@ final class ExtractorViewModel: ObservableObject {
 
     func saveVideo() {
         activeOperation?.cancel()
-        let generation = UUID()
-        operationGeneration = generation
+        let generation = operationGate.begin()
         activeOperation = Task { @MainActor [weak self] in
             guard let self, let result, let video = selectedVideoAsset else { return }
             isLoading = true
@@ -510,7 +652,7 @@ final class ExtractorViewModel: ObservableObject {
                     refreshMetadata: refresh,
                     progress: { [weak self] progress in
                         Task { @MainActor in
-                            guard self?.operationGeneration == generation else { return }
+                            guard self?.operationGate.accepts(generation) == true else { return }
                             self?.downloadProgress = progress
                             self?.statusMessage = "正在下载候选 \(progress.candidateIndex + 1) / \(progress.candidateCount)"
                         }
@@ -519,7 +661,7 @@ final class ExtractorViewModel: ObservableObject {
                 mediaResolved = true
                 defer { try? FileManager.default.removeItem(at: resolution.value.fileURL) }
                 try await environment.photoSaver.saveVideo(resolution.value)
-                guard generation == operationGeneration else { return }
+                guard operationGate.accepts(generation) else { return }
                 if let resolvedIndex = video.variants.firstIndex(where: { $0.url == resolution.candidate.url }) {
                     selectedVideoVariantIndex = resolvedIndex
                     preparePlayer()
@@ -534,7 +676,7 @@ final class ExtractorViewModel: ObservableObject {
                 statusMessage = "视频已由 PhotoKit 确认保存"
                 showToast("视频已保存")
             } catch {
-                guard generation == operationGeneration else { return }
+                guard operationGate.accepts(generation) else { return }
                 errorMessage = "视频保存失败：" + userFacingMessage(for: error)
                 phaseText = "保存失败"
                 if mediaResolved {
@@ -547,7 +689,7 @@ final class ExtractorViewModel: ObservableObject {
                     }
                 }
             }
-            if generation == operationGeneration {
+            if operationGate.accepts(generation) {
                 isLoading = false
                 activeOperation = nil
             }
@@ -560,11 +702,12 @@ final class ExtractorViewModel: ObservableObject {
         toastTask?.cancel()
         player?.pause()
         activeOperation = nil
-        operationGeneration = UUID()
+        operationGate.invalidate()
         elapsedTask = nil
         toastTask = nil
         extractionStartedAt = nil
         sourceText = ""
+        supportedURLCandidate = nil
         detectedPlatform = nil
         result = nil
         isLoading = false
@@ -720,7 +863,7 @@ final class ExtractorViewModel: ObservableObject {
         clipboardIngestor.markAutoAttempt(item)
         sourceText = item.sourceText
         detectPlatform()
-        startExtraction()
+        startExtraction(rawInput: item.sourceText, trigger: .clipboardAuto(item))
     }
 
 #if DEBUG
@@ -744,6 +887,23 @@ final class ExtractorViewModel: ObservableObject {
         return model
     }
 #endif
+}
+
+private enum ExtractionTrigger {
+    case manual
+    case clipboardAuto(ClipboardExtractionItem)
+
+    var label: String {
+        switch self {
+        case .manual: "manual"
+        case .clipboardAuto: "clipboard_auto"
+        }
+    }
+
+    var clipboardItem: ClipboardExtractionItem? {
+        guard case let .clipboardAuto(item) = self else { return nil }
+        return item
+    }
 }
 
 private struct SystemPasteboardProvider: PasteboardProviding {

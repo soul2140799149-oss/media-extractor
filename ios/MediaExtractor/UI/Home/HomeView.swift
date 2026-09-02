@@ -64,9 +64,13 @@ struct HomeView: View {
                 }
             }
         }
-        .onAppear { model.checkClipboard(autoEnabled: autoClipboardRead, isEditorFocused: inputIsFocused) }
+        .onAppear {
+            model.noteLifecycleEvent("view_appear")
+            model.checkClipboard(autoEnabled: autoClipboardRead, isEditorFocused: inputIsFocused)
+        }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active {
+                model.noteLifecycleEvent("scene_active")
                 model.checkClipboard(autoEnabled: autoClipboardRead, isEditorFocused: inputIsFocused)
             }
         }
@@ -126,7 +130,7 @@ struct HomeView: View {
 
             ZStack(alignment: .topLeading) {
                 if model.sourceText.isEmpty {
-                    Text("粘贴抖音、小红书或 X 视频分享内容")
+                    Text("粘贴抖音或小红书分享内容")
                         .font(.body)
                         .foregroundStyle(AppTheme.secondaryText)
                         .padding(.horizontal, 15)
