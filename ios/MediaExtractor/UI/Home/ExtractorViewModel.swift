@@ -42,6 +42,7 @@ final class ExtractorViewModel: ObservableObject {
     private var operationGate = TaskGenerationGate()
     private var clipboardIngestor = ClipboardIngestor()
     private var pendingClipboardItem: ClipboardExtractionItem?
+    private var pendingInternalRetry: PendingInternalRetry?
     private var latestClipboardObservationID: ClipboardObservationID?
     private var attemptSequence: ExtractionAttemptSequence
     private var sceneIsActive = false
@@ -181,6 +182,7 @@ final class ExtractorViewModel: ObservableObject {
                 autoEnabled: autoEnabled,
                 isEditorFocused: isEditorFocused
             )
+            resumePendingInternalRetryIfNeeded()
             startPendingClipboardIfNeeded()
         }
     }
@@ -297,6 +299,8 @@ final class ExtractorViewModel: ObservableObject {
                 autoEnabled: autoEnabled,
                 isEditorFocused: isEditorFocused
             )
+            self.resumePendingInternalRetryIfNeeded()
+            self.startPendingClipboardIfNeeded()
         }
     }
 
@@ -336,6 +340,7 @@ final class ExtractorViewModel: ObservableObject {
         if trigger.isManual {
             clipboardReadinessTask?.cancel()
             clipboardReadinessTask = nil
+            pendingInternalRetry = nil
             isWaitingForInternalRetry = false
         }
         if !trigger.isManual, !sceneIsActive {
@@ -378,6 +383,7 @@ final class ExtractorViewModel: ObservableObject {
         activeOperation?.cancel()
         activeOperation = nil
         operationGate.invalidate()
+        pendingInternalRetry = nil
         isWaitingForInternalRetry = false
         stopElapsedTimer()
         isLoading = false
@@ -539,8 +545,22 @@ final class ExtractorViewModel: ObservableObject {
                 return
             }
             guard let self, self.operationGate.accepts(generation) else { return }
-            guard self.sceneIsActive,
-                  ColdLaunchRetryPolicy.ownsLatestObservation(
+            guard self.sceneIsActive else {
+                self.pendingInternalRetry = PendingInternalRetry(
+                    rawInput: rawInput,
+                    item: item,
+                    attempt: attempt
+                )
+                self.activeOperation = nil
+                self.recordAttemptEvent(
+                    event: "internal_retry_waiting_for_active_scene",
+                    attempt: attempt,
+                    rawInput: rawInput,
+                    candidate: URL(string: item.supportedURLKey)
+                )
+                return
+            }
+            guard ColdLaunchRetryPolicy.ownsLatestObservation(
                     original: item.observationID,
                     latest: self.latestClipboardObservationID,
                     isCurrentGeneration: true
@@ -573,6 +593,51 @@ final class ExtractorViewModel: ObservableObject {
                 rawInput: rawInput,
                 trigger: .internalAutoRetry(item),
                 attempt: attempt
+            )
+        }
+    }
+
+    private func resumePendingInternalRetryIfNeeded() {
+        guard let pendingInternalRetry, sceneIsActive else { return }
+        let generation = pendingInternalRetry.attempt.taskGenerationID
+        guard operationGate.accepts(generation) else {
+            self.pendingInternalRetry = nil
+            return
+        }
+        guard ColdLaunchRetryPolicy.ownsLatestObservation(
+            original: pendingInternalRetry.item.observationID,
+            latest: latestClipboardObservationID,
+            isCurrentGeneration: true
+        ) else {
+            recordAttemptEvent(
+                event: "internal_retry_superseded",
+                attempt: pendingInternalRetry.attempt,
+                rawInput: pendingInternalRetry.rawInput,
+                candidate: URL(string: pendingInternalRetry.item.supportedURLKey),
+                note: "newClipboardObservation"
+            )
+            self.pendingInternalRetry = nil
+            isWaitingForInternalRetry = false
+            isLoading = false
+            activeOperation = nil
+            startPendingClipboardIfNeeded()
+            return
+        }
+        self.pendingInternalRetry = nil
+        isWaitingForInternalRetry = false
+        recordAttemptEvent(
+            event: "internal_retry_started",
+            attempt: pendingInternalRetry.attempt,
+            rawInput: pendingInternalRetry.rawInput,
+            candidate: URL(string: pendingInternalRetry.item.supportedURLKey),
+            note: "resumedAfterActiveScene"
+        )
+        activeOperation = Task { @MainActor [weak self] in
+            guard let self else { return }
+            await self.performExtraction(
+                rawInput: pendingInternalRetry.rawInput,
+                trigger: .internalAutoRetry(pendingInternalRetry.item),
+                attempt: pendingInternalRetry.attempt
             )
         }
     }
@@ -1021,6 +1086,7 @@ final class ExtractorViewModel: ObservableObject {
         fallbackURL = nil
         showsWebFallback = false
         pendingClipboardItem = nil
+        pendingInternalRetry = nil
         resetPreviewState()
         Task { await imageResolutionCache.removeAll() }
     }
@@ -1184,6 +1250,12 @@ final class ExtractorViewModel: ObservableObject {
         return model
     }
 #endif
+}
+
+private struct PendingInternalRetry {
+    var rawInput: String
+    var item: ClipboardExtractionItem
+    var attempt: ExtractionAttemptIdentity
 }
 
 private enum ExtractionTrigger {
