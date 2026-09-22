@@ -6,7 +6,7 @@ enum DouyinMotionPageScript {
         return #"""
         (() => {
           const target = "\#(workID)";
-          if (!location.pathname.includes('/note/' + target)) return null;
+          if (!['/note/' + target, '/note/' + target + '/'].includes(location.pathname)) return null;
           const urls = value => {
             if (typeof value === 'string') return /^https?:\/\//.test(value) ? [value] : [];
             if (Array.isArray(value)) return value.flatMap(urls);
