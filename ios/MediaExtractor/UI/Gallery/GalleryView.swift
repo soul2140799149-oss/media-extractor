@@ -2,6 +2,9 @@ import SwiftUI
 
 struct GalleryView: View {
     @ObservedObject var model: ExtractorViewModel
+#if DEBUG
+    @State private var motionTestImage: ImageAsset?
+#endif
 
     var body: some View {
         if let result = model.result, !result.images.isEmpty {
@@ -28,6 +31,11 @@ struct GalleryView: View {
                     Label("LIVE", systemImage: "livephoto")
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(AppTheme.brandGreen)
+                    #if DEBUG
+                    Button("测试动轨") { motionTestImage = result.images[model.selectedImageIndex] }
+                        .buttonStyle(AppButtonStyle(variant: .secondary))
+                        .disabled(model.isLoading)
+                    #endif
                 }
 
                 if result.images.count > 1 {
@@ -50,6 +58,11 @@ struct GalleryView: View {
                 .disabled(model.isLoading)
             }
             .appCard()
+            #if DEBUG
+            .sheet(item: $motionTestImage) { image in
+                MotionProbeView(environment: model.environment, result: result, image: image)
+            }
+            #endif
             .task(id: model.selectedImageIndex) {
                 await model.loadSelectedPreview()
             }

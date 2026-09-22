@@ -220,7 +220,7 @@ private func makeStill(in directory: URL) throws -> URL {
     return url
 }
 
-private func makeAudibleMovie(in directory: URL) async throws -> URL {
+func makeAudibleMovie(in directory: URL) async throws -> URL {
     let videoURL = directory.appendingPathComponent("video.mov")
     let writer = try AVAssetWriter(outputURL: videoURL, fileType: .mov)
     let input = AVAssetWriterInput(mediaType: .video, outputSettings: [AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: 32, AVVideoHeightKey: 32])

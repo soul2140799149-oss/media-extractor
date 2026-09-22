@@ -99,3 +99,42 @@ jobs:
           path: ${{ runner.temp }}/MediaExtractor-unsigned.ipa
           if-no-files-found: error
           retention-days: 14
+
+      - name: Build motion validation Debug app
+        working-directory: ios/MediaExtractor
+        run: |
+          xcodebuild \
+            -project MediaExtractor.xcodeproj \
+            -scheme MediaExtractor \
+            -configuration Debug \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath "$RUNNER_TEMP/MediaExtractorMotionDebug" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO AD_HOC_CODE_SIGNING_ALLOWED=NO \
+            clean build
+
+      - name: Verify Debug-only gate and package motion test IPA
+        shell: bash
+        run: |
+          set -euo pipefail
+          RELEASE="$RUNNER_TEMP/MediaExtractorDerivedData/Build/Products/Release-iphoneos/MediaExtractor.app/MediaExtractor"
+          APP="$RUNNER_TEMP/MediaExtractorMotionDebug/Build/Products/Debug-iphoneos/MediaExtractor.app"
+          strings "$RELEASE" > "$RUNNER_TEMP/release-strings.txt"
+          strings "$APP/MediaExtractor" > "$RUNNER_TEMP/debug-strings.txt"
+          if grep -Fq 'MOTION PLAYBACK UNCONFIRMED' "$RUNNER_TEMP/release-strings.txt"; then
+            echo 'Debug motion UI leaked into Release'; exit 1
+          fi
+          grep -Fq 'MOTION PLAYBACK UNCONFIRMED' "$RUNNER_TEMP/debug-strings.txt"
+          ROOT="$RUNNER_TEMP/MediaExtractorMotionDebugIPA"
+          mkdir -p "$ROOT/Payload"
+          cp -R "$APP" "$ROOT/Payload/MediaExtractor.app"
+          (cd "$ROOT" && /usr/bin/zip -qry "$RUNNER_TEMP/MediaExtractor-MotionDebug-unsigned.ipa" Payload)
+          shasum -a 256 "$RUNNER_TEMP/MediaExtractor-MotionDebug-unsigned.ipa"
+
+      - name: Upload motion test IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: MediaExtractor-MotionDebug-unsigned
+          path: ${{ runner.temp }}/MediaExtractor-MotionDebug-unsigned.ipa
+          if-no-files-found: error
+          retention-days: 14

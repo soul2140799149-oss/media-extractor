@@ -51,6 +51,10 @@ targets:
         PRODUCT_NAME: MediaExtractor
         GENERATE_INFOPLIST_FILE: NO
         CODE_SIGN_STYLE: Automatic
+      configs:
+        Debug:
+          SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) DEBUG"
+          ENABLE_DEBUG_DYLIB: NO
 
 schemes:
   MediaExtractor:
