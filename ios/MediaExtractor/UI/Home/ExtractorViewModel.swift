@@ -51,6 +51,7 @@ final class ExtractorViewModel: ObservableObject {
     private var motionLookupTask: Task<Void, Never>?
     private var motionLookupGate = TaskGenerationGate()
     private var motionLookupInput: String?
+    private var displayedResultInput: String?
     private var latestClipboardObservationID: ClipboardObservationID?
     private var attemptSequence: ExtractionAttemptSequence
     private var sceneIsActive = false
@@ -379,6 +380,7 @@ final class ExtractorViewModel: ObservableObject {
 
     private func startExtraction(rawInput: String, trigger: ExtractionTrigger, startingAt: Int = 1) {
         cancelMotionLookup()
+        displayedResultInput = nil
         if trigger.isManual {
             clipboardReadinessTask?.cancel()
             clipboardReadinessTask = nil
@@ -521,6 +523,7 @@ final class ExtractorViewModel: ObservableObject {
             await previewResolutionCache.removeAll()
             guard operationGate.accepts(generation), !Task.isCancelled else { return false }
             result = parsed
+            displayedResultInput = rawInput
             environment.recordMotionCandidates(parsed)
             selectedImageIndex = 0
             selectedVideoVariantIndex = 0
@@ -615,7 +618,7 @@ final class ExtractorViewModel: ObservableObject {
     }
 
     private func startMotionLookupIfNeeded() {
-        guard sceneIsActive, extractionContext == nil, motionLookupTask == nil, let original = result,
+        guard sceneIsActive, displayedResultInput == sourceText, extractionContext == nil, motionLookupTask == nil, let original = result,
               original.metadata["liveWebFallback"] == "pending_nonblocking" else { return }
         let generation = motionLookupGate.begin()
         let input = sourceText
@@ -627,6 +630,8 @@ final class ExtractorViewModel: ObservableObject {
                 if motionLookupGate.accepts(generation) { isDetectingMotion = false; motionLookupTask = nil }
             }
             do {
+                await Task.yield()
+                try Task.checkCancellation()
                 let snapshot = try await environment.douyinProvider.motionSnapshot(for: original)
                 try Task.checkCancellation()
                 guard motionLookupGate.accepts(generation), sourceText == input, var current = result,
