@@ -12,6 +12,7 @@ final class ExtractorViewModel: ObservableObject {
     @Published private(set) var isLoading = false
     @Published private(set) var isWaitingForInternalRetry = false
     @Published private(set) var automaticExtractionState: AutomaticExtractionState = .idle
+    @Published private(set) var isDetectingMotion = false
     @Published private(set) var errorMessage: String?
     @Published private(set) var statusMessage: String?
     @Published private(set) var phaseText = "等待输入"
@@ -47,6 +48,9 @@ final class ExtractorViewModel: ObservableObject {
     private var extractionContext: ExtractionRetryContext?
     private var suspendedExtraction: ExtractionRetryContext?
     private var extractionTail: Task<Void, Never>?
+    private var motionLookupTask: Task<Void, Never>?
+    private var motionLookupGate = TaskGenerationGate()
+    private var motionLookupInput: String?
     private var latestClipboardObservationID: ClipboardObservationID?
     private var attemptSequence: ExtractionAttemptSequence
     private var sceneIsActive = false
@@ -76,6 +80,7 @@ final class ExtractorViewModel: ObservableObject {
     deinit {
         activeOperation?.cancel()
         extractionTail?.cancel()
+        motionLookupTask?.cancel()
         clipboardReadinessTask?.cancel()
         elapsedTask?.cancel()
         toastTask?.cancel()
@@ -143,6 +148,7 @@ final class ExtractorViewModel: ObservableObject {
             scheduleClipboardInspection(autoEnabled: autoEnabled, isEditorFocused: isEditorFocused)
         } else {
             appActiveSince = nil
+            cancelMotionLookup()
             clipboardReadinessTask?.cancel()
             clipboardReadinessTask = nil
             if let context = extractionContext {
@@ -200,6 +206,7 @@ final class ExtractorViewModel: ObservableObject {
             )
             resumePendingInternalRetryIfNeeded()
             startPendingClipboardIfNeeded()
+            startMotionLookupIfNeeded()
         }
     }
 
@@ -371,6 +378,7 @@ final class ExtractorViewModel: ObservableObject {
     }
 
     private func startExtraction(rawInput: String, trigger: ExtractionTrigger, startingAt: Int = 1) {
+        cancelMotionLookup()
         if trigger.isManual {
             clipboardReadinessTask?.cancel()
             clipboardReadinessTask = nil
@@ -439,11 +447,13 @@ final class ExtractorViewModel: ObservableObject {
             isLoading = false
             activeOperation = nil
             startPendingClipboardIfNeeded()
+            startMotionLookupIfNeeded()
         }
         extractionTail = activeOperation
     }
 
     func cancelActiveOperation() {
+        cancelMotionLookup()
         let cancelledGeneration = operationGate.current
         activeOperation?.cancel()
         activeOperation = nil
@@ -590,6 +600,52 @@ final class ExtractorViewModel: ObservableObject {
         return false
     }
 
+    private func cancelMotionLookup() {
+        motionLookupTask?.cancel()
+        motionLookupTask = nil
+        motionLookupGate.invalidate()
+        isDetectingMotion = false
+    }
+
+    func retryMotionDetection() {
+        guard result?.platform == .douyin else { return }
+        cancelMotionLookup()
+        result?.metadata["liveWebFallback"] = "pending_nonblocking"
+        startMotionLookupIfNeeded()
+    }
+
+    private func startMotionLookupIfNeeded() {
+        guard sceneIsActive, extractionContext == nil, motionLookupTask == nil, let original = result,
+              original.metadata["liveWebFallback"] == "pending_nonblocking" else { return }
+        let generation = motionLookupGate.begin()
+        let input = sourceText
+        motionLookupInput = input
+        isDetectingMotion = true
+        motionLookupTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer {
+                if motionLookupGate.accepts(generation) { isDetectingMotion = false; motionLookupTask = nil }
+            }
+            do {
+                let snapshot = try await environment.douyinProvider.motionSnapshot(for: original)
+                try Task.checkCancellation()
+                guard motionLookupGate.accepts(generation), sourceText == input, var current = result,
+                      current.debug.requestID == original.debug.requestID else { return }
+                // Merge only motion into the current result, preserving selected image/save/preview state.
+                if let snapshot { current = DouyinMotionEnrichment.merge(snapshot, into: current) }
+                else { current.metadata["liveWebFallback"] = "not_needed" }
+                result = current
+                environment.recordMotionCandidates(current)
+            } catch {
+                guard !Task.isCancelled, motionLookupGate.accepts(generation), sourceText == input,
+                      result?.debug.requestID == original.debug.requestID else { return }
+                result?.metadata["liveWebFallback"] = "unavailable_static_preserved"
+                LiveDebugStore.shared.record(workID: LiveDebugStore.workID(original), name: "dy_web_error",
+                    value: ["error": TraceSanitizer.safeReason(error)])
+            }
+        }
+    }
+
     private func resumePendingInternalRetryIfNeeded() {
         guard let pending = suspendedExtraction, sceneIsActive, sourceText == pending.rawInput else { return }
         suspendedExtraction = nil
@@ -597,6 +653,7 @@ final class ExtractorViewModel: ObservableObject {
     }
 
     func sourceInputChanged() {
+        if motionLookupInput != sourceText { cancelMotionLookup() }
         if let context = extractionContext, context.rawInput != sourceText {
             activeOperation?.cancel()
             activeOperation = nil
@@ -680,6 +737,7 @@ final class ExtractorViewModel: ObservableObject {
 
     func applyWebSnapshot(_ snapshot: WebPageSnapshot) {
         guard let platform = detectedPlatform else { return }
+        cancelMotionLookup()
         activeOperation?.cancel()
         activeOperation = nil
         extractionContext = nil
@@ -1046,6 +1104,7 @@ final class ExtractorViewModel: ObservableObject {
     }
 
     private func resetToInitialState() {
+        cancelMotionLookup()
         activeOperation?.cancel()
         elapsedTask?.cancel()
         toastTask?.cancel()

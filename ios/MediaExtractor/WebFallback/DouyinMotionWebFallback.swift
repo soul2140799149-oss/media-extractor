@@ -16,6 +16,7 @@ private final class DouyinMotionPageLoader: NSObject, WKNavigationDelegate {
     private var deadline: Task<Void, Never>?
     private var polling: Task<Void, Never>?
     private var best: DouyinMotionSnapshot?
+    private var finishedNavigationAt: Date?
 
     func load(workID: String, imageCount: Int) async throws -> DouyinMotionSnapshot {
         guard !workID.isEmpty, workID.allSatisfy({ $0.isASCII && $0.isNumber }), imageCount > 0 else { throw MediaError.invalidURL("Invalid note ID") }
@@ -24,16 +25,17 @@ private final class DouyinMotionPageLoader: NSObject, WKNavigationDelegate {
             return try await withCheckedThrowingContinuation { continuation in
                 self.continuation = continuation
                 let config = WKWebViewConfiguration()
-                config.websiteDataStore = .nonPersistent()
+                // Use the app's normal WebKit session, including user-completed verification.
+                config.websiteDataStore = .default()
                 config.defaultWebpagePreferences.allowsContentJavaScript = true
+                config.defaultWebpagePreferences.preferredContentMode = .desktop
                 let web = WKWebView(frame: CGRect(x: 0, y: 0, width: 390, height: 844), configuration: config)
-                web.customUserAgent = HTTPClient.mobileSafariUserAgent
                 web.navigationDelegate = self
                 self.webView = web
                 let url = URL(string: "https://www.douyin.com/note/\(workID)")!
-                web.load(URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 10))
+                web.load(URLRequest(url: url, cachePolicy: .useProtocolCachePolicy, timeoutInterval: 3))
                 deadline = Task { [weak self] in
-                    do { try await Task.sleep(nanoseconds: 10_000_000_000) } catch { return }
+                    do { try await Task.sleep(nanoseconds: 3_000_000_000) } catch { return }
                     guard let self else { return }
                     if let best { finish(.success(best)) } else { finish(.failure(MediaError.timeout)) }
                 }
@@ -42,7 +44,7 @@ private final class DouyinMotionPageLoader: NSObject, WKNavigationDelegate {
                     var activated = 0
                     while !Task.isCancelled && self.continuation != nil {
                         do {
-                            try await Task.sleep(nanoseconds: 350_000_000)
+                            try await Task.sleep(nanoseconds: 200_000_000)
                             let raw = try await web.evaluateJavaScript(DouyinMotionPageScript.source(workID: workID))
                             guard let text = raw as? String, let data = text.data(using: .utf8), data.count <= 4_000_000,
                                   var snapshot = try? JSONDecoder().decode(DouyinMotionSnapshot.self, from: data), snapshot.workID == workID else { continue }
@@ -64,10 +66,19 @@ private final class DouyinMotionPageLoader: NSObject, WKNavigationDelegate {
                                 }
                             }
                             snapshot.cookieHeaders = headers
+                            snapshot.diagnostics?["lookupMode"] = "nonblocking_desktop"
                             best = snapshot
                             LiveDebugStore.shared.record(workID: workID, name: "dy_web_status", value: snapshot.diagnostics ?? [:])
                             if let raw = snapshot.detailJSON, let object = ProviderParsing.jsonObject(raw) {
                                 LiveDebugStore.shared.record(workID: workID, name: "dy_rsc_detail", value: object)
+                            }
+                            let blocked = snapshot.diagnostics?["pageKind"] == "ACCESS_RESTRICTED"
+                            let settledGate = snapshot.diagnostics?["pageKind"] == "JS_GATE"
+                                && (finishedNavigationAt.map { Date().timeIntervalSince($0) >= 0.6 } ?? false)
+                            if blocked || settledGate {
+                                snapshot.diagnostics?["stopReason"] = blocked ? "ACCESS_RESTRICTED" : "JS_GATE_NO_WORK_DATA"
+                                LiveDebugStore.shared.record(workID: workID, name: "dy_web_status", value: snapshot.diagnostics ?? [:])
+                                finish(.success(snapshot)); return
                             }
                             let hasMotion = snapshot.slides.contains { slide in
                                 guard let video = ProviderParsing.jsonObject(slide.videoJSON) as? [String: Any] else { return false }
@@ -99,6 +110,16 @@ private final class DouyinMotionPageLoader: NSObject, WKNavigationDelegate {
         deadline?.cancel(); polling?.cancel()
         webView?.stopLoading(); webView?.navigationDelegate = nil; webView = nil
         continuation.resume(with: result)
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { finishedNavigationAt = Date() }
+
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        finish(.failure(error))
+    }
+
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        finish(.failure(error))
     }
 
     func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction,

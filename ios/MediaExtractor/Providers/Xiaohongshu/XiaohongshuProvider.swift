@@ -48,7 +48,7 @@ public struct XiaohongshuProvider: MediaProvider {
             var contextRefreshCount = 0
 
             if URLSafetyPolicy.isXiaohongshuShortlink(sourceURL), isContextFailure(page) {
-                try await Task.sleep(nanoseconds: 350_000_000)
+                try Task.checkCancellation()
                 response = try await loadPage(
                     sourceURL,
                     referer: URL(string: "https://www.xiaohongshu.com/")!,
@@ -59,7 +59,7 @@ public struct XiaohongshuProvider: MediaProvider {
                 context = XHSContext(originalInputURL: sourceURL, redirectedURL: response.finalURL)
                 page = parser.parse(html: response.text(), pageURL: response.finalURL, context: context)
             } else if page.stateCount == 0 {
-                try await Task.sleep(nanoseconds: 350_000_000)
+                try Task.checkCancellation()
                 response = try await loadPage(
                     response.finalURL,
                     referer: response.finalURL,
@@ -95,7 +95,7 @@ public struct XiaohongshuProvider: MediaProvider {
                 page = parser.parse(html: response.text(), pageURL: response.finalURL, context: context)
                 let embeddedAttempts = await recorder.snapshot().filter { $0.phase == "embedded_note_page" }.count
                 if page.stateCount == 0, embeddedAttempts < 3 {
-                    try await Task.sleep(nanoseconds: 350_000_000)
+                    try Task.checkCancellation()
                     response = try await loadPage(
                         response.finalURL,
                         referer: response.finalURL,

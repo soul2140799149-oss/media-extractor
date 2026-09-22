@@ -24,7 +24,7 @@ func motionAddressOrder() throws {
 
 @Test("Live detection remains separate from motion resolution across image-local address fields")
 func liveHintWithoutMotionAndTopLevelFields() throws {
-    for key in ["live_photo_type", "clip_type", "image_type", "is_live_photo", "video_id", "uri"] {
+    for key in ["live_photo_type", "clip_type", "image_type", "is_live_photo", "video_id"] {
         #expect(ImageMotionExtractor.suspectsDouyinLive([key: key == "is_live_photo" ? true : 1]))
     }
     let hinted = ImageAsset(id: "hint", index: 0, livePhotoHint: true)
@@ -35,6 +35,7 @@ func liveHintWithoutMotionAndTopLevelFields() throws {
         #expect(resource.candidates.first?.sourceField == "image.\(key)")
     }
     #expect(ImageMotionExtractor.douyin(["uri": "static-image-resource"], referer: noteURL) == nil)
+    #expect(!ImageMotionExtractor.suspectsDouyinLive(["uri": "tos-cn-i-0813c000-ce/static-image-resource"]))
     #expect(ImageMotionExtractor.douyin(["is_live_photo": true, "uri": "motion-resource"], referer: noteURL) != nil)
 }
 
@@ -79,15 +80,20 @@ private actor PhaseWebFallback: DouyinMotionFallback {
     }
 }
 
-@Test("note galleries with no motion invoke bounded WebKit even when HTTP omits Live flags")
+@Test("stills return before WebKit; explicit enrichment also handles missing Live flags")
 func phaseWebFallbackGating() async throws {
     for live in [false, true] {
         let transport = try PhasePageTransport(live: live)
         let web = PhaseWebFallback()
-        let result = try await DouyinProvider(client: HTTPClient(transport: transport), motionFallback: web).parse(sourceText: "fixture", sourceURL: noteURL)
-        #expect(await web.calls == 1)
+        let provider = DouyinProvider(client: HTTPClient(transport: transport), motionFallback: web)
+        let result = try await provider.parse(sourceText: "fixture", sourceURL: noteURL)
+        #expect(await web.calls == 0)
+        #expect(result.images.count == 1)
+        #expect(result.images[0].motionURL == nil)
         #expect(await transport.calls == 1) // slidesinfo is disabled by default
-        #expect(result.images[0].motionURL != nil)
+        let snapshot = try #require(await provider.motionSnapshot(for: result))
+        #expect(await web.calls == 1)
+        #expect(DouyinMotionEnrichment.merge(snapshot, into: result).images[0].motionURL != nil)
     }
 }
 

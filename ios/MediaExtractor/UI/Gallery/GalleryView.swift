@@ -28,17 +28,30 @@ struct GalleryView: View {
 
                 preview
 
+                if model.isDetectingMotion {
+                    Text("图片已就绪，正在单独检测实况…")
+                        .font(.caption).foregroundStyle(AppTheme.secondaryText)
+                }
+                if let reason = result.metadata["motion_stopReason"] {
+                    Text(reason == "ACCESS_RESTRICTED" ? "实况检测：网页要求验证，未取得动轨。" : "实况检测：网页未提供作品数据，已停止等待。")
+                        .font(.caption).foregroundStyle(AppTheme.secondaryText)
+                }
+
                 #if DEBUG
                 if result.images.indices.contains(model.selectedImageIndex) {
                     let image = result.images[model.selectedImageIndex]
                     let probe = LiveDebugStore.shared.probeStatus(workID: LiveDebugStore.workID(result), index: image.sourceIndex ?? image.index)
-                    Text("\(result.platform == .douyin ? "DY" : "XHS") image[\(image.sourceIndex ?? image.index)] · " + (image.motionURL != nil ? "LIVE / MOTION FOUND" : (image.isLiveCandidate ? "LIVE? / MOTION MISSING" : "STATIC")) + "\n" + probe)
+                    Text("\(result.platform == .douyin ? "DY" : "XHS") image[\(image.sourceIndex ?? image.index)] · " + (image.motionURL != nil ? "LIVE / MOTION FOUND" : (image.isLiveCandidate ? "LIVE? / MOTION MISSING" : (result.platform == .douyin ? "LIVE 未确认 / MOTION MISSING" : "STATIC"))) + "\n" + probe)
                         .font(.caption.monospaced()).id(diagnosticRevision)
                 }
                 Button(result.platform == .douyin ? "导出抖音诊断" : "导出小红书诊断") {
                     diagnosticExportURL = try? LiveDebugStore.shared.export(result)
                 }
                 if let diagnosticExportURL { ShareLink("分享诊断文件", item: diagnosticExportURL) }
+                if result.platform == .douyin, result.images.contains(where: { $0.motionURL == nil }) {
+                    Button("重新检测实况（不重新提取图片）") { model.retryMotionDetection() }
+                        .disabled(model.isDetectingMotion || model.isLoading)
+                }
                 #endif
 
                 if result.images.indices.contains(model.selectedImageIndex),

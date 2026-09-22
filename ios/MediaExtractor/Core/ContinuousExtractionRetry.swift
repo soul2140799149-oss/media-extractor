@@ -6,7 +6,8 @@ public enum AutomaticExtractionState: Equatable, Sendable {
 
 public enum ContinuousExtractionRetry {
     public static func delayNanoseconds(after attempt: Int) -> UInt64 {
-        [800_000_000, 1_200_000_000, 1_800_000_000, 3_000_000_000][min(max(attempt - 1, 0), 3)]
+        // Fixed short spacing: never grow to seconds and never overlap attempts.
+        200_000_000
     }
 
     public static func isRetryable(_ error: Error) -> Bool {

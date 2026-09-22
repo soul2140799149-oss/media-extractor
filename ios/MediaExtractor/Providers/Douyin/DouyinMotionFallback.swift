@@ -5,6 +5,7 @@ public struct DouyinMotionSlide: Codable, Sendable {
     public var imageURLs: [URL]
     public var resourceID: String?
     public var videoJSON: String
+    public var livePhotoHint: Bool? = nil
 }
 
 public struct DouyinMotionSnapshot: Codable, Sendable {
@@ -42,7 +43,9 @@ enum DouyinMotionEnrichment {
                 if let left = image.resourceID, let right = slide.resourceID { return left == right }
                 return slide.imageURLs.contains { url in image.candidates.contains { sameResource($0.url, url) } }
             }
-            guard matches.count == 1, let video = ProviderParsing.jsonObject(matches[0].videoJSON) as? [String: Any],
+            guard matches.count == 1 else { continue }
+            if matches[0].livePhotoHint == true { updated.images[index].livePhotoHint = true }
+            guard let video = ProviderParsing.jsonObject(matches[0].videoJSON) as? [String: Any],
                   var motion = ImageMotionExtractor.douyin(["video": video], referer: result.resolvedURL) else { continue }
             motion.matchingEvidence = "\(snapshot.source)_source_index_and_still_identity"
             for candidateIndex in motion.candidates.indices {

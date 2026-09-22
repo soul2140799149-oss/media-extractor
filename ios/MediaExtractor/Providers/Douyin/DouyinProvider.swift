@@ -49,7 +49,7 @@ public struct DouyinProvider: MediaProvider {
             var page = parser.parse(html: response.text(), pageURL: response.finalURL)
             let initialPageAttempts = await recorder.snapshot().filter { $0.phase == "page" }.count
             if page.stateCount == 0, initialPageAttempts < 3 {
-                try await Task.sleep(nanoseconds: 350_000_000)
+                try Task.checkCancellation()
                 response = try await loadPage(
                     response.finalURL,
                     referer: response.finalURL,
@@ -69,7 +69,7 @@ public struct DouyinProvider: MediaProvider {
                 page = parser.parse(html: response.text(), pageURL: response.finalURL)
                 let alternateAttempts = await recorder.snapshot().filter { $0.phase == "alternate_page" }.count
                 if page.stateCount == 0, alternateAttempts < 3 {
-                    try await Task.sleep(nanoseconds: 350_000_000)
+                    try Task.checkCancellation()
                     response = try await loadPage(
                         response.finalURL,
                         referer: response.finalURL,
@@ -80,15 +80,9 @@ public struct DouyinProvider: MediaProvider {
                 }
             }
             var result = try mapper.map(page: page, sourceURL: sourceURL, response: response)
-            if DouyinMotionEnrichment.shouldAttempt(result), let motionFallback {
-                do {
-                    let snapshot = try await motionFallback.fetch(workID: result.metadata["contentID"]!, imageCount: result.images.count)
-                    result = DouyinMotionEnrichment.merge(snapshot, into: result)
-                } catch {
-                    try Task.checkCancellation()
-                    result.metadata["liveWebFallback"] = "unavailable_static_preserved"
-                    LiveDebugStore.shared.record(workID: result.metadata["contentID"] ?? "", name: "dy_web_error", value: ["error": TraceSanitizer.safeReason(error)])
-                }
+            if DouyinMotionEnrichment.shouldAttempt(result), motionFallback != nil {
+                // Return reliable stills immediately; the foreground UI owns cancellable enrichment.
+                result.metadata["liveWebFallback"] = "pending_nonblocking"
             }
             if allowsSlidesExperiment, let endpoint = DouyinSlidesMotion.endpoint(for: result) {
                 do {
@@ -129,5 +123,12 @@ public struct DouyinProvider: MediaProvider {
             body: Data(html.utf8)
         )
         return try mapper.map(page: page, sourceURL: sourceURL, response: response)
+    }
+
+    public func motionSnapshot(for result: MediaResult) async throws -> DouyinMotionSnapshot? {
+        guard DouyinMotionEnrichment.shouldAttempt(result), let motionFallback,
+              let id = result.metadata["contentID"] else { return nil }
+        try Task.checkCancellation()
+        return try await motionFallback.fetch(workID: id, imageCount: result.images.count)
     }
 }

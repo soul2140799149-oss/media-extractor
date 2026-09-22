@@ -57,7 +57,9 @@ enum ImageMotionExtractor {
         if let motion = image["motion"] as? [String: Any], !motion.isEmpty { return true }
         if ProviderParsing.bool(image, keys: "is_live_photo", "isLivePhoto", "livePhoto") == true { return true }
         if ["live_photo_type", "livePhotoType", "clip_type", "image_type"].contains(where: { ProviderParsing.firstInt(image, keys: $0) != nil }) { return true }
-        return ["video_id", "uri", "video_play_addr", "video_download_addr", "play_addr", "play_addr_h264", "download_addr"].contains { image[$0] != nil }
+        // The supplied device payloads use uri for ordinary still-image resource identity.
+        // Its presence alone is not Live evidence and must not manufacture a video_id.
+        return ["video_id", "video_play_addr", "video_download_addr", "play_addr", "play_addr_h264", "download_addr"].contains { image[$0] != nil }
     }
 
     static func xiaohongshu(_ image: [String: Any], referer: URL) -> ImageMotionResource? {

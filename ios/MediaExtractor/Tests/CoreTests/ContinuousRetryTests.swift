@@ -11,8 +11,7 @@ func continuousRetryReachesSuccess() async throws {
         } waiting: { _ in } sleep: { delays.append($0) }
         #expect(calls == Array(1...target))
         #expect(delays.count == target - 1)
-        #expect(delays.prefix(3) == [800_000_000, 1_200_000_000, 1_800_000_000].prefix(target - 1))
-        #expect(delays.dropFirst(3).allSatisfy { $0 == 3_000_000_000 })
+        #expect(delays.allSatisfy { $0 == 200_000_000 })
     }
 }
 
