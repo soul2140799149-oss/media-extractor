@@ -35,7 +35,8 @@ enum ImageMotionExtractor {
     }
 
     static func suspectsDouyinLive(_ image: [String: Any]) -> Bool {
-        if image["video"] is [String: Any] || image["motion"] is [String: Any] { return true }
+        if let video = image["video"] as? [String: Any], !video.isEmpty { return true }
+        if let motion = image["motion"] as? [String: Any], !motion.isEmpty { return true }
         if ProviderParsing.bool(image, keys: "is_live_photo", "isLivePhoto", "livePhoto") == true { return true }
         return ProviderParsing.firstInt(image, keys: "live_photo_type", "livePhotoType") != nil
     }

@@ -18,6 +18,8 @@ func motionAddressOrder() throws {
     let query = URLComponents(url: uri.candidates[0].url, resolvingAgainstBaseURL: false)?.queryItems
     #expect(query?.first { $0.name == "video_id" }?.value == "video+id")
     #expect(uri.candidates[0].url.host == "www.iesdouyin.com")
+    #expect(try URLSafetyPolicy().validate(uri.candidates[0].url, purpose: .download, platform: .douyin) == uri.candidates[0].url)
+    #expect(!ImageMotionExtractor.suspectsDouyinLive(["video": [:]]))
 }
 
 @Test("XHS requires livePhoto true and uses only h264 item fields with isolated headers")

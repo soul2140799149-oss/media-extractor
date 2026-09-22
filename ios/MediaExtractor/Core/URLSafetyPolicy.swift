@@ -10,7 +10,7 @@ public enum URLPurpose: String, Codable, Hashable, Sendable {
 public struct URLSafetyPolicy: Sendable {
     public static let mediaRoots: [Platform: Set<String>] = [
         .douyin: [
-            "douyin.com", "aweme.snssdk.com", "douyinpic.com", "douyinvod.com",
+            "douyin.com", "iesdouyin.com", "aweme.snssdk.com", "douyinpic.com", "douyinvod.com",
             "idouyinvod.com", "douyincdn.com", "zjcdn.com",
         ],
         .xiaohongshu: ["xhscdn.com", "rednotecdn.com", "xiaohongshu.com"],
