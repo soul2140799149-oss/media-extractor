@@ -16,7 +16,7 @@ public final class AppEnvironment: ObservableObject {
     public init() {
         let diagnosticBuffer = ColdLaunchDiagnosticBuffer(maximumEvents: 100)
         let client = HTTPClient(diagnosticBuffer: diagnosticBuffer)
-        let douyin = DouyinProvider(client: client)
+        let douyin = DouyinProvider(client: client, motionFallback: DouyinMotionWebFallback())
         let xiaohongshu = XiaohongshuProvider(client: client)
         self.diagnosticBuffer = diagnosticBuffer
         self.httpClient = client
@@ -54,6 +54,13 @@ public final class AppEnvironment: ObservableObject {
         result.addCandidateCookies(snapshot.cookies, bridge: WebCookieBridge())
         result.debug.parserPath += "+wkwebview"
         return result
+    }
+
+    public func recordMotionCandidates(_ result: MediaResult) {
+        for image in result.images {
+            diagnosticBuffer.record(.init(event: "motion_phase1",
+                note: "platform=\(result.platform.rawValue),sourceIndex=\(image.sourceIndex ?? image.index),still=\(image.candidates.isEmpty ? "NONE" : "OK"),livePhoto=\(image.livePhotoHint == true),motion=\(image.motion == nil ? "NONE" : "FOUND"),count=\(image.motion?.candidates.count ?? 0),host=\(image.motionURL?.host ?? "none")"))
+        }
     }
 }
 

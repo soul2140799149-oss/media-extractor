@@ -269,7 +269,8 @@ struct XiaohongshuMapper {
             resourcePath: resourcePath,
             resourceIdentityClass: selectedIdentity?.identityClass ?? .unknown,
             candidateVersion: String(Self.candidateSelectionVersion),
-            motion: ImageMotionExtractor.xiaohongshu(image, referer: referer)
+            motion: ImageMotionExtractor.xiaohongshu(image, referer: referer),
+            livePhotoHint: ProviderParsing.bool(image, keys: "livePhoto")
         )
     }
 

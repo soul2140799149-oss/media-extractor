@@ -441,6 +441,7 @@ final class ExtractorViewModel: ObservableObject {
             guard operationGate.accepts(generation) else { return }
             await imageResolutionCache.removeAll()
             result = parsed
+            environment.recordMotionCandidates(parsed)
             selectedImageIndex = 0
             selectedVideoVariantIndex = 0
             selectedVideoAssetIndex = 0
@@ -711,6 +712,7 @@ final class ExtractorViewModel: ObservableObject {
         Task { await imageResolutionCache.removeAll() }
         do {
             result = try environment.parseWebSnapshot(snapshot, platform: platform)
+            if let result { environment.recordMotionCandidates(result) }
             selectedImageIndex = 0
             selectedVideoVariantIndex = 0
             selectedVideoAssetIndex = 0

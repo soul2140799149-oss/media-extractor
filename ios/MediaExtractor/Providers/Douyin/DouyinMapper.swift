@@ -129,6 +129,12 @@ struct DouyinMapper {
                 }
             }
         }
+        let additional = ["image_infos", "original_images"].compactMap { key -> (path: String, values: [Any])? in
+            guard let values = item[key] as? [Any], !values.isEmpty else { return nil }
+            return ("aweme_detail.\(key)", values)
+        }
+        // New aliases must not replace an already-working still gallery or change its ranking.
+        if galleries.isEmpty { galleries = additional }
         let parsed = galleries.enumerated().map { order, gallery -> (score: [Int], assets: [ImageAsset]) in
             let assets = gallery.values.enumerated().compactMap {
                 imageAsset(from: $0.element, index: $0.offset, path: gallery.path, referer: referer)
@@ -144,6 +150,18 @@ struct DouyinMapper {
                 chosen[index].candidates = ProviderParsing.rankImageCandidates(chosen[index].candidates + other[index].candidates)
                 if chosen[index].motion == nil { chosen[index].motion = other[index].motion }
                 if other[index].livePhotoHint == true { chosen[index].livePhotoHint = true }
+            }
+        }
+        for gallery in additional {
+            let supplemental = gallery.values.enumerated().compactMap {
+                imageAsset(from: $0.element, index: $0.offset, path: gallery.path, referer: referer)
+            }
+            for index in chosen.indices where chosen[index].motion == nil {
+                let matches = supplemental.filter { assetsAlign(chosen[index], $0) }
+                if matches.count == 1 {
+                    chosen[index].motion = matches[0].motion
+                    if matches[0].livePhotoHint == true { chosen[index].livePhotoHint = true }
+                }
             }
         }
         return chosen.enumerated().map { index, asset in

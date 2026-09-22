@@ -5,9 +5,13 @@ public struct DouyinProvider: MediaProvider {
     private let resolver: RedirectResolver
     private let parser = DouyinHTMLParser()
     private let mapper = DouyinMapper()
+    private let motionFallback: (any DouyinMotionFallback)?
+    private let allowsSlidesExperiment: Bool
 
-    public init(client: HTTPClient) {
+    public init(client: HTTPClient, motionFallback: (any DouyinMotionFallback)? = nil, allowsSlidesExperiment: Bool = false) {
         self.resolver = RedirectResolver(client: client)
+        self.motionFallback = motionFallback
+        self.allowsSlidesExperiment = allowsSlidesExperiment
     }
 
     public func canHandle(_ url: URL) -> Bool {
@@ -76,7 +80,16 @@ public struct DouyinProvider: MediaProvider {
                 }
             }
             var result = try mapper.map(page: page, sourceURL: sourceURL, response: response)
-            if let endpoint = DouyinSlidesMotion.endpoint(for: result) {
+            if DouyinMotionEnrichment.shouldAttempt(result), let motionFallback {
+                do {
+                    let snapshot = try await motionFallback.fetch(workID: result.metadata["contentID"]!, imageCount: result.images.count)
+                    result = DouyinMotionEnrichment.merge(snapshot, into: result)
+                } catch {
+                    try Task.checkCancellation()
+                    result.metadata["liveWebFallback"] = "unavailable_static_preserved"
+                }
+            }
+            if allowsSlidesExperiment, let endpoint = DouyinSlidesMotion.endpoint(for: result) {
                 do {
                     let supplemental = try await resolver.resolve(
                         endpoint, platform: .douyin,

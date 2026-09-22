@@ -18,6 +18,12 @@ public actor LivePhotoImageSaver {
 
     public func save(image: DownloadedImage, asset: ImageAsset, platform: Platform,
                      creationDate: Date, requestID: String?) async throws -> LivePhotoSaveOutcome {
+        guard LivePhotoRollout.allowsAssembly else {
+            try Task.checkCancellation()
+            try await library.saveImage(image, index: asset.index, creationDate: creationDate)
+            record("staticSave_phase2_pending", asset: asset, platform: platform)
+            return .stillSaved
+        }
         let candidates = asset.motion?.candidates ?? []
         record("stillDownloadSuccess", asset: asset, platform: platform)
         return try await LivePhotoSaveFallback.save(hasMotion: !candidates.isEmpty) {

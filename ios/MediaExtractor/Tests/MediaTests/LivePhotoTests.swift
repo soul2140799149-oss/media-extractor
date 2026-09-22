@@ -57,11 +57,11 @@ func originalSourceIndexSurvivesFiltering() {
     #expect(images.map { $0.motionURL?.lastPathComponent } == ["a.mp4", "c.mp4"])
 }
 
-@Test("TEST-XHS-LIVE-001/002 direct motion, stream and absent motion keep original candidates")
+@Test("TEST-XHS-LIVE-001/002 flagged image streams keep original candidates")
 func xhsMixedGalleryKeepsOriginals() {
     let still = "https://sns-webpic-qc.xhscdn.com/notes_pre_post/test!webp"
     let plain: [String: Any] = ["urlDefault": still]
-    let a: [String: Any] = ["urlDefault": still, "live_photo_url": "https://sns-video-bd.xhscdn.com/a.mp4"]
+    let a: [String: Any] = ["urlDefault": still, "livePhoto": true, "stream": ["h264": [["masterUrl": "https://sns-video-bd.xhscdn.com/a.mp4"]]]]
     let c: [String: Any] = ["urlDefault": still, "livePhoto": true, "stream": ["h264": [["masterUrl": "https://sns-video-bd.xhscdn.com/c.mp4"]]]]
     let mapper = XiaohongshuMapper()
     let images = mapper.imageAssets(from: ["images": [a, plain, c]], suspectedDiscovery: false, referer: liveReferer)
@@ -165,7 +165,7 @@ func slidesProviderGating() async throws {
         let page = Data("<script id=\"RENDER_DATA\">\(encoded)</script>".utf8)
         let slides = try JSONSerialization.data(withJSONObject: ["slides": [["resource_id": "a", "video": motionVideo("supplement")]]])
         let transport = LiveTestTransport(page: page, supplement: mode == "supplement" ? slides : nil)
-        let result = try await DouyinProvider(client: HTTPClient(transport: transport)).parse(sourceText: "fixture", sourceURL: liveReferer)
+        let result = try await DouyinProvider(client: HTTPClient(transport: transport), allowsSlidesExperiment: true).parse(sourceText: "fixture", sourceURL: liveReferer)
         #expect((await transport.paths).filter { $0.contains("slidesinfo") }.count == (["supplement", "failed"].contains(mode) ? 1 : 0))
         if mode != "video" { #expect(result.images.count == 1) }
         if mode == "supplement" { #expect(result.images[0].motionURL?.lastPathComponent == "supplement.mp4") }
@@ -181,7 +181,7 @@ private actor LiveTestLibrary: PhotoLibrarySaving {
     func saveVideo(_ video: DownloadedVideo) async throws { throw LivePhotoError.photoLibrarySaveFailed }
 }
 
-@Test("actual motion downloader failure saves original image once with unchanged date")
+@Test("phase gate saves only static until both platforms have device evidence")
 func downloadFailureUsesStaticSaver() async throws {
     let transport = LiveTestTransport()
     let library = LiveTestLibrary()
@@ -191,9 +191,10 @@ func downloadFailureUsesStaticSaver() async throws {
     let image = DownloadedImage(data: Data([1]), contentType: "image/jpeg", sourceURL: candidate.url, candidate: candidate)
     let date = Date(timeIntervalSince1970: 123)
     let outcome = try await service.save(image: image, asset: asset, platform: .douyin, creationDate: date, requestID: nil)
-    #expect(outcome == .liveSaveFailedButStillSaved)
+    #expect(outcome == .stillSaved)
     #expect(await library.dates == [date])
-    #expect(!(await transport.paths).isEmpty)
+    #expect((await transport.paths).isEmpty)
+    #expect(!LivePhotoRollout.allowsAssembly)
 }
 
 @Test("cancelled Live operation does not fall back to an unexpected Photos save")

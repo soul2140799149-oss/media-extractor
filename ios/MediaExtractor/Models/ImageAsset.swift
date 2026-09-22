@@ -47,6 +47,7 @@ public struct ImageAsset: Codable, Equatable, Identifiable, Sendable {
     public var motion: ImageMotionResource?
     public var livePhotoHint: Bool?
     public var motionURL: URL? { motion?.candidates.first?.url }
+    public var motionHeaders: [String: String]? { motion?.candidates.first?.headers }
 
     public init(
         id: String = UUID().uuidString,
