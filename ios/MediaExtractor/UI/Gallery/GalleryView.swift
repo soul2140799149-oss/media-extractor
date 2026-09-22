@@ -23,6 +23,13 @@ struct GalleryView: View {
 
                 preview
 
+                if result.images.indices.contains(model.selectedImageIndex),
+                   result.images[model.selectedImageIndex].motionURL != nil {
+                    Label("LIVE", systemImage: "livephoto")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(AppTheme.brandGreen)
+                }
+
                 if result.images.count > 1 {
                     imageNavigation(count: result.images.count)
                 }

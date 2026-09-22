@@ -845,16 +845,16 @@ final class ExtractorViewModel: ObservableObject {
                     downloaded = resolution.value
                     await imageResolutionCache.insert(downloaded, for: asset)
                 }
-                try await environment.photoSaver.saveImage(
-                    downloaded,
-                    index: selectedImageIndex,
-                    creationDate: Date()
+                let saveOutcome = try await environment.liveImageSaver.save(
+                    image: downloaded, asset: asset, platform: result.platform,
+                    creationDate: Date(), requestID: result.debug.requestID
                 )
                 guard operationGate.accepts(generation) else { return }
                 updateDebugImageCandidate(downloaded.candidate, asset: asset, purpose: "save", failures: [])
                 setImageResolutionState(.resolvedOriginal, at: selectedImageIndex)
                 phaseText = "保存完成"
-                statusMessage = "图片已由 PhotoKit 确认保存"
+                statusMessage = saveOutcome == .liveSaveFailedButStillSaved
+                    ? "动态部分保存失败，原图已保存" : (saveOutcome == .liveSaved ? "实况照片已保存" : "图片已由 PhotoKit 确认保存")
                 showToast("图片 \(selectedImageIndex + 1) 已保存")
             } catch {
                 guard operationGate.accepts(generation) else { return }
@@ -881,6 +881,7 @@ final class ExtractorViewModel: ObservableObject {
             let batchSaveTimestamp = Date()
             var failures: [PhotoSaveFailure] = []
             var successes = 0
+            var staticFallbacks = 0
             for (index, asset) in result.images.enumerated() {
                 if Task.isCancelled { break }
                 statusMessage = "正在保存第 \(index + 1) / \(result.images.count) 张"
@@ -900,11 +901,11 @@ final class ExtractorViewModel: ObservableObject {
                         downloaded = resolution.value
                         await imageResolutionCache.insert(downloaded, for: asset)
                     }
-                    try await environment.photoSaver.saveImage(
-                        downloaded,
-                        index: index,
-                        creationDate: batchSaveTimestamp
+                    let saveOutcome = try await environment.liveImageSaver.save(
+                        image: downloaded, asset: asset, platform: result.platform,
+                        creationDate: batchSaveTimestamp, requestID: result.debug.requestID
                     )
+                    if saveOutcome == .liveSaveFailedButStillSaved { staticFallbacks += 1 }
                     updateDebugImageCandidate(downloaded.candidate, asset: asset, purpose: "save", failures: [])
                     setImageResolutionState(.resolvedOriginal, at: index)
                     successes += 1
@@ -922,6 +923,7 @@ final class ExtractorViewModel: ObservableObject {
             )
             phaseText = summary.failureCount == 0 ? "保存完成" : "部分保存完成"
             statusMessage = "批量保存完成：成功 \(summary.successCount)，失败 \(summary.failureCount)"
+            if staticFallbacks > 0 { statusMessage = (statusMessage ?? "") + "，\(staticFallbacks) 张已降级保存原图" }
             showToast(statusMessage ?? "批量保存完成")
             isLoading = false
             activeOperation = nil

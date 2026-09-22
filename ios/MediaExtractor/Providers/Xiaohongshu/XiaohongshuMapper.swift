@@ -268,7 +268,8 @@ struct XiaohongshuMapper {
             sourceArray: "note.imageList",
             resourcePath: resourcePath,
             resourceIdentityClass: selectedIdentity?.identityClass ?? .unknown,
-            candidateVersion: String(Self.candidateSelectionVersion)
+            candidateVersion: String(Self.candidateSelectionVersion),
+            motion: ImageMotionExtractor.xiaohongshu(image, referer: referer)
         )
     }
 

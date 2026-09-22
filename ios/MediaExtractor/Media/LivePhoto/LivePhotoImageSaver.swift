@@ -1,0 +1,60 @@
+import Foundation
+
+public actor LivePhotoImageSaver {
+    private let downloader: VideoDownloader
+    private let assembler: any LivePhotoAssembling
+    private let library: any PhotoLibrarySaving
+    private let diagnostics: ColdLaunchDiagnosticBuffer?
+
+    public init(downloader: VideoDownloader, assembler: any LivePhotoAssembling = LivePhotoAssembler(),
+                library: any PhotoLibrarySaving, diagnostics: ColdLaunchDiagnosticBuffer? = nil) {
+        self.downloader = downloader
+        self.assembler = assembler
+        self.library = library
+        self.diagnostics = diagnostics
+        LivePhotoWorkspace.cleanupStale()
+    }
+
+    public func save(image: DownloadedImage, asset: ImageAsset, platform: Platform,
+                     creationDate: Date, requestID: String?) async throws -> LivePhotoSaveOutcome {
+        let candidates = asset.motion?.candidates ?? []
+        record("stillDownloadSuccess", asset: asset, platform: platform)
+        return try await LivePhotoSaveFallback.save(hasMotion: !candidates.isEmpty) {
+            let directory = try LivePhotoWorkspace.create()
+            defer { LivePhotoWorkspace.cleanup(directory) }
+            let still = directory.appendingPathComponent("source-image")
+            try image.data.write(to: still, options: .atomic)
+            do {
+                let resolution = try await self.downloader.download(
+                    variants: candidates, platform: platform, requestID: requestID,
+                    maximumBytes: 200 * 1024 * 1024
+                )
+                let downloaded = resolution.value.fileURL
+                defer { try? FileManager.default.removeItem(at: downloaded) }
+                let motion = directory.appendingPathComponent("source-motion.mp4")
+                try FileManager.default.moveItem(at: downloaded, to: motion)
+                self.record("motionDownloadSuccess", asset: asset, platform: platform)
+                let pair = try await self.assembler.assemble(stillImageURL: still, motionVideoURL: motion)
+                defer { LivePhotoWorkspace.cleanup(pair.temporaryDirectory) }
+                self.record("imageMetadataSuccess", asset: asset, platform: platform,
+                            note: "ImageIO_same_format_when_supported_high_quality_metadata_write")
+                self.record("videoMetadataSuccess", asset: asset, platform: platform, note: "compressed_passthrough_audio_preserved")
+                try Task.checkCancellation()
+                try await self.library.saveLivePhoto(.init(pair: pair, creationDate: creationDate))
+                self.record("photoKitLiveSaveSuccess", asset: asset, platform: platform)
+            } catch {
+                self.record("liveSaveFailed", asset: asset, platform: platform, note: String(describing: type(of: error)))
+                throw error
+            }
+        } still: {
+            try Task.checkCancellation()
+            try await self.library.saveImage(image, index: asset.index, creationDate: creationDate)
+            self.record(candidates.isEmpty ? "staticSaveSuccess" : "fallbackStillSaveSuccess", asset: asset, platform: platform)
+        }
+    }
+
+    private func record(_ event: String, asset: ImageAsset, platform: Platform, note: String = "") {
+        diagnostics?.record(.init(event: "live_" + event,
+            note: "platform=\(platform.rawValue),sourceIndex=\(asset.sourceIndex ?? asset.index),hasMotion=\(asset.motion != nil),motionCandidateCount=\(asset.motion?.candidates.count ?? 0),\(note)"))
+    }
+}

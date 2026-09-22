@@ -142,6 +142,8 @@ struct DouyinMapper {
             guard zip(chosen, other).allSatisfy({ pair in assetsAlign(pair.0, pair.1) }) else { continue }
             for index in chosen.indices {
                 chosen[index].candidates = ProviderParsing.rankImageCandidates(chosen[index].candidates + other[index].candidates)
+                if chosen[index].motion == nil { chosen[index].motion = other[index].motion }
+                if other[index].livePhotoHint == true { chosen[index].livePhotoHint = true }
             }
         }
         return chosen.enumerated().map { index, asset in
@@ -197,7 +199,9 @@ struct DouyinMapper {
             height: height,
             resourceID: resourceID,
             candidates: ranked,
-            sourceArray: path
+            sourceArray: path,
+            motion: ImageMotionExtractor.douyin(image, referer: referer),
+            livePhotoHint: ImageMotionExtractor.suspectsDouyinLive(image)
         )
     }
 

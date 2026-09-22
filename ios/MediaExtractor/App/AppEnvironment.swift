@@ -9,6 +9,7 @@ public final class AppEnvironment: ObservableObject {
     public let imageDownloader: ImageDownloader
     public let videoDownloader: VideoDownloader
     public let photoSaver: PhotoLibrarySaver
+    public let liveImageSaver: LivePhotoImageSaver
     public let douyinProvider: DouyinProvider
     public let xiaohongshuProvider: XiaohongshuProvider
 
@@ -23,8 +24,11 @@ public final class AppEnvironment: ObservableObject {
         self.xiaohongshuProvider = xiaohongshu
         self.extractor = MediaExtractor(registry: ParserRegistry(providers: [douyin, xiaohongshu]))
         self.imageDownloader = ImageDownloader(client: client)
-        self.videoDownloader = VideoDownloader(client: client)
-        self.photoSaver = PhotoLibrarySaver()
+        let videoDownloader = VideoDownloader(client: client)
+        self.videoDownloader = videoDownloader
+        let photoSaver = PhotoLibrarySaver()
+        self.photoSaver = photoSaver
+        self.liveImageSaver = LivePhotoImageSaver(downloader: videoDownloader, library: photoSaver, diagnostics: diagnosticBuffer)
     }
 
     public func parseWebSnapshot(
@@ -62,6 +66,13 @@ private extension MediaResult {
                     for: images[imageIndex].candidates[candidateIndex].url
                 )
                 images[imageIndex].candidates[candidateIndex].headers.merge(headers) { _, new in new }
+            }
+            if var motion = images[imageIndex].motion {
+                for candidateIndex in motion.candidates.indices {
+                    let headers = bridge.requestHeaders(cookies: cookies, for: motion.candidates[candidateIndex].url)
+                    motion.candidates[candidateIndex].headers.merge(headers) { _, new in new }
+                }
+                images[imageIndex].motion = motion
             }
         }
         for videoIndex in videos.indices {

@@ -42,6 +42,11 @@ public struct ImageAsset: Codable, Equatable, Identifiable, Sendable {
     public var resourceIdentityClass: XHSResourceIdentityClass
     public var candidateVersion: String
     public var resolutionState: ImageAssetResolutionState
+    /// Original position before invalid still items are filtered from the gallery.
+    public var sourceIndex: Int?
+    public var motion: ImageMotionResource?
+    public var livePhotoHint: Bool?
+    public var motionURL: URL? { motion?.candidates.first?.url }
 
     public init(
         id: String = UUID().uuidString,
@@ -54,7 +59,9 @@ public struct ImageAsset: Codable, Equatable, Identifiable, Sendable {
         resourcePath: String? = nil,
         resourceIdentityClass: XHSResourceIdentityClass = .unknown,
         candidateVersion: String = "",
-        resolutionState: ImageAssetResolutionState = .unresolved
+        resolutionState: ImageAssetResolutionState = .unresolved,
+        motion: ImageMotionResource? = nil,
+        livePhotoHint: Bool? = nil
     ) {
         self.id = id
         self.index = index
@@ -67,5 +74,18 @@ public struct ImageAsset: Codable, Equatable, Identifiable, Sendable {
         self.resourceIdentityClass = resourceIdentityClass
         self.candidateVersion = candidateVersion
         self.resolutionState = resolutionState
+        self.sourceIndex = index
+        self.motion = motion
+        self.livePhotoHint = livePhotoHint
+    }
+}
+
+public struct ImageMotionResource: Codable, Equatable, Sendable {
+    public var candidates: [VideoVariant]
+    public var matchingEvidence: String
+
+    public init(candidates: [VideoVariant], matchingEvidence: String) {
+        self.candidates = candidates
+        self.matchingEvidence = matchingEvidence
     }
 }

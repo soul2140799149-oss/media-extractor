@@ -5,9 +5,13 @@ public protocol PhotoLibrarySaving: Sendable {
     func requestAddOnlyAuthorization() async -> PhotoAuthorizationState
     func saveImage(_ image: DownloadedImage, index: Int, creationDate: Date) async throws
     func saveVideo(_ video: DownloadedVideo) async throws
+    func saveLivePhoto(_ request: LivePhotoSaveRequest) async throws
 }
 
 public extension PhotoLibrarySaving {
+    func saveLivePhoto(_ request: LivePhotoSaveRequest) async throws {
+        throw LivePhotoError.photoLibrarySaveFailed
+    }
     func saveImages(
         _ images: [DownloadedImage],
         batchCreationDate: Date = Date()

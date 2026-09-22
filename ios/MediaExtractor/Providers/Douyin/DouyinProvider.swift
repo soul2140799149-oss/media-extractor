@@ -76,6 +76,23 @@ public struct DouyinProvider: MediaProvider {
                 }
             }
             var result = try mapper.map(page: page, sourceURL: sourceURL, response: response)
+            if let endpoint = DouyinSlidesMotion.endpoint(for: result) {
+                do {
+                    let supplemental = try await resolver.resolve(
+                        endpoint, platform: .douyin,
+                        headers: HTTPClient.defaultHeaders(referer: response.finalURL, purpose: .page),
+                        retryPolicy: .init(maximumAttempts: 1),
+                        trace: NetworkTraceContext(requestID: requestID, phase: "live_slides", recorder: recorder)
+                    )
+                    result.images = try DouyinSlidesMotion.merge(
+                        supplemental.body, into: result.images, referer: response.finalURL
+                    )
+                    result.metadata["liveSlidesSupplement"] = "completed"
+                } catch {
+                    try Task.checkCancellation()
+                    result.metadata["liveSlidesSupplement"] = "unavailable_static_preserved"
+                }
+            }
             result.debug.requestID = requestID
             result.debug.attempts = await recorder.snapshot()
             return result

@@ -70,6 +70,30 @@ public actor PhotoLibrarySaver: PhotoLibrarySaving {
         }
     }
 
+    public func saveLivePhoto(_ plan: LivePhotoSaveRequest) async throws {
+        try await requireAuthorization()
+        try Task.checkCancellation()
+        guard plan.resources.count == 2,
+              plan.resources.filter({ $0.kind == .photo }).count == 1,
+              plan.resources.filter({ $0.kind == .pairedVideo }).count == 1,
+              plan.resources.allSatisfy({ FileManager.default.fileExists(atPath: $0.fileURL.path) }) else {
+            throw LivePhotoError.pairedPhotoValidationFailed
+        }
+        try await performChanges {
+            let request = PHAssetCreationRequest.forAsset()
+            request.creationDate = plan.creationDate
+            for resource in plan.resources {
+                let options = PHAssetResourceCreationOptions()
+                options.shouldMoveFile = false
+                options.originalFilename = resource.fileURL.lastPathComponent
+                request.addResource(
+                    with: resource.kind == .photo ? .photo : .pairedVideo,
+                    fileURL: resource.fileURL, options: options
+                )
+            }
+        }
+    }
+
     private func performChanges(_ changes: @escaping @Sendable () -> Void) async throws {
         try await withCheckedThrowingContinuation { continuation in
             PHPhotoLibrary.shared().performChanges(changes) { success, error in
