@@ -65,6 +65,6 @@ enum DouyinMotionPageScript {
           });
           return slides.length ? JSON.stringify({workID: target, source: 'dom', slides}) : null;
         })()
-        """
+        """#
     }
 }
