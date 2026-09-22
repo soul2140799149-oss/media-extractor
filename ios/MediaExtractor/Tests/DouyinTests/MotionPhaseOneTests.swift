@@ -122,3 +122,20 @@ func rscJSONAndPairing() throws {
     var wrong = snapshot; wrong.slides[0].imageURLs = [URL(string: "https://p3.douyinpic.com/wrong.jpg")!]
     #expect(DouyinMotionEnrichment.merge(wrong, into: original).images[0].motion == nil)
 }
+
+@Test("RSC target-missing diagnostics retain decoded structure for sanitized export")
+func missingRSCStillExportsEvidence() throws {
+    let payload = #"a:{"awemeId":"999","images":[{"uri":"sample","video":{}}]}"# + "\n"
+    let frame = try JSONSerialization.data(withJSONObject: [1, payload])
+    let script = "self.__pace_f.push(" + String(decoding: frame, as: UTF8.self) + ");"
+    let scripts = String(decoding: try JSONSerialization.data(withJSONObject: [script]), as: UTF8.self)
+    let context = try #require(JSContext())
+    context.evaluateScript("var location={pathname:'/note/123'}; var document={querySelectorAll: k => k==='script' ? \(scripts).map(textContent=>({textContent})) : []};")
+    let text = try #require(context.evaluateScript(DouyinMotionPageScript.source(workID: "123"))?.toString())
+    #expect(context.exception == nil)
+    let snapshot = try JSONDecoder().decode(DouyinMotionSnapshot.self, from: Data(text.utf8))
+    #expect(snapshot.diagnostics?["rscStatus"] == "RSC TARGET NOT FOUND")
+    #expect(snapshot.detailJSON?.contains("decodedPayloads") == true)
+    #expect(snapshot.detailJSON?.contains("sample") == true)
+    #expect(snapshot.slides.isEmpty)
+}

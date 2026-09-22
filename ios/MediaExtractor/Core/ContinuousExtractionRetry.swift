@@ -15,11 +15,12 @@ public enum ContinuousExtractionRetry {
             switch network {
             case .cancelled: return false
             case let .httpStatus(code, _): return code == 403 || code == 429 || code >= 500
-            default: return true
+            case .invalidResponse, .timeout, .connection, .invalidContentType: return true
+            default: return false
             }
         }
         guard let media = error as? MediaError else {
-            return (error as? URLError).map { $0.code != .cancelled } ?? false
+            return (error as? URLError).map { ![.cancelled, .badURL, .unsupportedURL, .userAuthenticationRequired].contains($0.code) } ?? false
         }
         switch media {
         case .network, .timeout, .missingMedia, .invalidContentType: return true

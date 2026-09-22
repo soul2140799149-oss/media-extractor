@@ -78,7 +78,7 @@ private final class DouyinMotionPageLoader: NSObject, WKNavigationDelegate {
                                 let script = "(() => { const s = document.querySelectorAll('.dySwiperSlide')[\(activated)]; if (!s) return; const w = s.closest('.swiper,.swiper-container'); if (w && w.swiper) w.swiper.slideTo(\(activated)); else s.scrollIntoView({block:'nearest',inline:'center'}); })()"
                                 _ = try? await web.evaluateJavaScript(script)
                                 activated += 1
-                            } else if snapshot.source == "dom", activated == imageCount {
+                            } else if snapshot.source == "dom", activated == imageCount, hasMotion {
                                 finish(.success(snapshot)); return
                             }
                         } catch {

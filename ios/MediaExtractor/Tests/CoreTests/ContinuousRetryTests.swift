@@ -50,6 +50,17 @@ func retryErrorClassification() {
     #expect(!ContinuousExtractionRetry.isRetryable(URLError(.cancelled)))
 }
 
+@Test("terminal provider error ends the retry driver without a delay or second attempt") @MainActor
+func terminalEndsRetryDriver() async throws {
+    var calls = 0
+    try await ContinuousExtractionRetry.run { _ in
+        calls += 1
+        return ContinuousExtractionRetry.isRetryable(MediaError.parse("作品已删除"))
+    } waiting: { _ in Issue.record("terminal entered wait") }
+      sleep: { _ in Issue.record("terminal scheduled another attempt") }
+    #expect(calls == 1)
+}
+
 @Test("AUTO-006 success causes no requests during a further ten seconds") @MainActor
 func successStopsRequests() async throws {
     var calls = 0

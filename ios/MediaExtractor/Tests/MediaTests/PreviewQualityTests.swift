@@ -52,3 +52,14 @@ func previewCacheBoundedAndLazy() async {
     #expect(await cache.value(for: assets[0]) == nil)
     #expect(await cache.value(for: assets[9]) != nil)
 }
+
+@Test("preview cache cannot reuse an image index belonging to a previous work")
+func previewCacheChecksResourceIdentity() async {
+    let cache = ImageResolutionCache()
+    let a = ImageCandidate(url: URL(string: "https://p3.douyinpic.com/work-a.jpg")!, sourceField: "origin_image")
+    let b = ImageCandidate(url: URL(string: "https://p3.douyinpic.com/work-b.jpg")!, sourceField: "origin_image")
+    let old = ImageAsset(id: "douyin-image-0", index: 0, candidates: [a])
+    let current = ImageAsset(id: old.id, index: 0, candidates: [b])
+    await cache.insert(.init(data: Data([1]), contentType: "image/jpeg", sourceURL: a.url, candidate: a), for: old)
+    #expect(await cache.value(for: current) == nil)
+}

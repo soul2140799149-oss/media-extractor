@@ -730,7 +730,7 @@ final class ExtractorViewModel: ObservableObject {
         setImageResolutionState(.resolving, at: index)
         previewLoadingIndex = index
         defer {
-            if previewLoadingIndex == index { previewLoadingIndex = nil }
+            if operationGate.accepts(generation), previewLoadingIndex == index { previewLoadingIndex = nil }
         }
         previewErrorMessage = nil
         phaseText = "正在载入低清预览 \(index + 1) / \(result.images.count)"
@@ -749,6 +749,8 @@ final class ExtractorViewModel: ObservableObject {
                     platform: result.platform,
                     requestID: result.debug.requestID
                 )
+                try Task.checkCancellation()
+                guard operationGate.accepts(generation) else { return }
                 await previewResolutionCache.insert(resolution.value, for: asset)
             }
             try Task.checkCancellation()
@@ -779,6 +781,7 @@ final class ExtractorViewModel: ObservableObject {
                 setImageResolutionState(.failed, at: index)
             }
         }
+        guard operationGate.accepts(generation), !Task.isCancelled, index == selectedImageIndex else { return }
         previewSuccessCount = successfulPreviewIndices.count
         previewFailureCount = failedPreviewIndices.count
         if previewLoadingIndex == index { previewLoadingIndex = nil }
