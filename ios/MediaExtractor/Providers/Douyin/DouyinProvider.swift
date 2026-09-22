@@ -85,7 +85,8 @@ public struct DouyinProvider: MediaProvider {
                         trace: NetworkTraceContext(requestID: requestID, phase: "live_slides", recorder: recorder)
                     )
                     result.images = try DouyinSlidesMotion.merge(
-                        supplemental.body, into: result.images, referer: response.finalURL
+                        supplemental.body, into: result.images, referer: response.finalURL,
+                        expectedContentID: result.metadata["contentID"]
                     )
                     result.metadata["liveSlidesSupplement"] = "completed"
                 } catch {

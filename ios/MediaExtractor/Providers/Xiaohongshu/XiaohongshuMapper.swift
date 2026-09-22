@@ -565,7 +565,7 @@ struct XiaohongshuMapper {
         hasExplicitWatermarkMarker(url) ? .watermarkedKnown : .cleanPreferred
     }
 
-    private func hasExplicitWatermarkMarker(_ url: URL) -> Bool {
+    func hasExplicitWatermarkMarker(_ url: URL) -> Bool {
         let value = url.absoluteString.lowercased()
         let markers = ["watermark=1", "playwm", "/watermark/", "/mps/logo/", "owner_watermark"]
         return markers.contains(where: value.contains)

@@ -1,4 +1,5 @@
 import Foundation
+import ImageIO
 
 public actor LivePhotoImageSaver {
     private let downloader: VideoDownloader
@@ -37,7 +38,7 @@ public actor LivePhotoImageSaver {
                 let pair = try await self.assembler.assemble(stillImageURL: still, motionVideoURL: motion)
                 defer { LivePhotoWorkspace.cleanup(pair.temporaryDirectory) }
                 self.record("imageMetadataSuccess", asset: asset, platform: platform,
-                            note: "ImageIO_same_format_when_supported_high_quality_metadata_write")
+                            note: Self.imageWriteSummary(source: still, output: pair.photoURL))
                 self.record("videoMetadataSuccess", asset: asset, platform: platform, note: "compressed_passthrough_audio_preserved")
                 try Task.checkCancellation()
                 try await self.library.saveLivePhoto(.init(pair: pair, creationDate: creationDate))
@@ -56,5 +57,14 @@ public actor LivePhotoImageSaver {
     private func record(_ event: String, asset: ImageAsset, platform: Platform, note: String = "") {
         diagnostics?.record(.init(event: "live_" + event,
             note: "platform=\(platform.rawValue),sourceIndex=\(asset.sourceIndex ?? asset.index),hasMotion=\(asset.motion != nil),motionCandidateCount=\(asset.motion?.candidates.count ?? 0),\(note)"))
+    }
+
+    private static func imageWriteSummary(source: URL, output: URL) -> String {
+        func type(_ url: URL) -> String {
+            guard let image = CGImageSourceCreateWithURL(url as CFURL, nil) else { return "unknown" }
+            return CGImageSourceGetType(image) as String? ?? "unknown"
+        }
+        let inputType = type(source), outputType = type(output)
+        return "sourceUTI=\(inputType),outputUTI=\(outputType),formatConverted=\(inputType != outputType),ImageIO_quality=1.0"
     }
 }

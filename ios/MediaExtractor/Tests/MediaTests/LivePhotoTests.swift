@@ -42,6 +42,19 @@ func slidesRequireReliableCorrespondence() throws {
     #expect(ambiguous.allSatisfy { $0.motion == nil })
     let conflicts = try DouyinSlidesMotion.merge(JSONSerialization.data(withJSONObject: ["slides": [["source_index": 0, "resource_id": "wrong", "video": motionVideo("wrong")]]]), into: images, referer: liveReferer)
     #expect(conflicts[0].motion == nil)
+    let foreign = try DouyinSlidesMotion.merge(JSONSerialization.data(withJSONObject: ["aweme_id": "456", "images": [["source_index": 0, "video": motionVideo("wrong")]]]), into: images, referer: liveReferer, expectedContentID: "123")
+    #expect(foreign.allSatisfy { $0.motion == nil })
+    let repeated = DouyinMapper().imageAssets(from: ["images": [a, a]], referer: liveReferer)
+    let duplicate = try DouyinSlidesMotion.merge(JSONSerialization.data(withJSONObject: ["slides": [["resource_id": "a", "video": motionVideo("ambiguous")]]]), into: repeated, referer: liveReferer)
+    #expect(duplicate.allSatisfy { $0.motion == nil })
+}
+
+@Test("filtering invalid still items does not renumber source indices or shift motion")
+func originalSourceIndexSurvivesFiltering() {
+    let images = DouyinMapper().imageAssets(from: ["images": [dyImage("a", live: true), ["invalid": true], dyImage("c", live: true)]], referer: liveReferer)
+    #expect(images.map(\.index) == [0, 1])
+    #expect(images.map(\.sourceIndex) == [0, 2])
+    #expect(images.map { $0.motionURL?.lastPathComponent } == ["a.mp4", "c.mp4"])
 }
 
 @Test("TEST-XHS-LIVE-001/002 direct motion, stream and absent motion keep original candidates")
@@ -59,6 +72,10 @@ func xhsMixedGalleryKeepsOriginals() {
     #expect(images[2].candidates.map(\.url) == images[1].candidates.map(\.url))
     var disabled = c; disabled["livePhoto"] = false
     #expect(mapper.imageAsset(from: disabled, index: 0, referer: liveReferer)?.motion == nil)
+    for url in ["https://sns-video-bd.xhscdn.com/playwm/a.mp4", "https://sns-video-bd.xhscdn.com/a.m3u8"] {
+        let rejected: [String: Any] = ["urlDefault": still, "live_photo_url": url]
+        #expect(mapper.imageAsset(from: rejected, index: 0, referer: liveReferer)?.motion == nil)
+    }
 }
 
 @Test("legacy image JSON decodes without new motion fields")

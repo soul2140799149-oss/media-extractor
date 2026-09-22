@@ -22,6 +22,8 @@ enum ImageMotionExtractor {
         var candidates: [VideoVariant] = []
         for field in ["live_photo_url", "livePhotoUrl", "motion_url"] {
             for (index, url) in ProviderParsing.mediaURLs(in: image[field], forceHTTPS: true).enumerated() {
+                guard !XiaohongshuMapper().hasExplicitWatermarkMarker(url),
+                      url.pathExtension.lowercased() != "m3u8" else { continue }
                 candidates.append(VideoVariant(
                     id: "motion-\(field)-\(index)", url: url, priority: 5 + index,
                     headers: HTTPClient.defaultHeaders(referer: referer, purpose: .video),
