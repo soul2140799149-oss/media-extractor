@@ -87,6 +87,7 @@ public struct DouyinProvider: MediaProvider {
                 } catch {
                     try Task.checkCancellation()
                     result.metadata["liveWebFallback"] = "unavailable_static_preserved"
+                    LiveDebugStore.shared.record(workID: result.metadata["contentID"] ?? "", name: "dy_web_error", value: ["error": TraceSanitizer.safeReason(error)])
                 }
             }
             if allowsSlidesExperiment, let endpoint = DouyinSlidesMotion.endpoint(for: result) {

@@ -4,6 +4,8 @@ struct GalleryView: View {
     @ObservedObject var model: ExtractorViewModel
 #if DEBUG
     @State private var motionTestImage: ImageAsset?
+    @State private var diagnosticExportURL: URL?
+    @State private var diagnosticRevision = 0
 #endif
 
     var body: some View {
@@ -25,6 +27,19 @@ struct GalleryView: View {
                 }
 
                 preview
+
+                #if DEBUG
+                if result.images.indices.contains(model.selectedImageIndex) {
+                    let image = result.images[model.selectedImageIndex]
+                    let probe = LiveDebugStore.shared.probeStatus(workID: LiveDebugStore.workID(result), index: image.sourceIndex ?? image.index)
+                    Text("\(result.platform == .douyin ? "DY" : "XHS") image[\(image.sourceIndex ?? image.index)] · " + (image.motionURL != nil ? "LIVE / MOTION FOUND" : (image.isLiveCandidate ? "LIVE? / MOTION MISSING" : "STATIC")) + "\n" + probe)
+                        .font(.caption.monospaced()).id(diagnosticRevision)
+                }
+                Button(result.platform == .douyin ? "导出抖音诊断" : "导出小红书诊断") {
+                    diagnosticExportURL = try? LiveDebugStore.shared.export(result)
+                }
+                if let diagnosticExportURL { ShareLink("分享诊断文件", item: diagnosticExportURL) }
+                #endif
 
                 if result.images.indices.contains(model.selectedImageIndex),
                    result.images[model.selectedImageIndex].motionURL != nil {
@@ -62,6 +77,7 @@ struct GalleryView: View {
             .sheet(item: $motionTestImage) { image in
                 MotionProbeView(environment: model.environment, result: result, image: image)
             }
+            .onReceive(NotificationCenter.default.publisher(for: .liveDebugChanged).receive(on: DispatchQueue.main)) { _ in diagnosticRevision += 1 }
             #endif
             .task(id: model.selectedImageIndex) {
                 await model.loadSelectedPreview()

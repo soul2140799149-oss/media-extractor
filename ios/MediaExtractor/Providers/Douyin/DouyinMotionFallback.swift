@@ -12,6 +12,8 @@ public struct DouyinMotionSnapshot: Codable, Sendable {
     public var source: String
     public var slides: [DouyinMotionSlide]
     public var cookieHeaders: [String: [String: String]]? = nil
+    public var diagnostics: [String: String]? = nil
+    public var detailJSON: String? = nil
 }
 
 public protocol DouyinMotionFallback: Sendable {
@@ -23,8 +25,10 @@ enum DouyinMotionEnrichment {
         guard result.platform == .douyin, result.videos.isEmpty, !result.images.isEmpty,
               let id = result.metadata["contentID"], !id.isEmpty,
               id.allSatisfy({ $0.isASCII && $0.isNumber }) else { return false }
-        // Empty motion by itself is not evidence: ordinary static galleries must not open WebKit.
-        return result.images.contains { $0.livePhotoHint == true && $0.motion == nil }
+        let path = result.resolvedURL.path.lowercased()
+        let isGallery = ["note", "slides", "gallery"].contains(where: path.contains)
+        return result.images.contains { $0.isLiveCandidate && $0.motion == nil }
+            || (isGallery && result.images.allSatisfy { $0.motion == nil })
     }
 
     static func merge(_ snapshot: DouyinMotionSnapshot, into result: MediaResult) -> MediaResult {
@@ -48,6 +52,7 @@ enum DouyinMotionEnrichment {
             updated.images[index].motion = motion
         }
         updated.metadata["liveWebFallback"] = snapshot.source
+        for (key, value) in snapshot.diagnostics ?? [:] { updated.metadata["motion_" + key] = value }
         return updated
     }
 

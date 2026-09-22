@@ -11,6 +11,7 @@ final class ExtractorViewModel: ObservableObject {
     @Published private(set) var result: MediaResult?
     @Published private(set) var isLoading = false
     @Published private(set) var isWaitingForInternalRetry = false
+    @Published private(set) var automaticExtractionState: AutomaticExtractionState = .idle
     @Published private(set) var errorMessage: String?
     @Published private(set) var statusMessage: String?
     @Published private(set) var phaseText = "等待输入"
@@ -33,6 +34,7 @@ final class ExtractorViewModel: ObservableObject {
     private let router = PlatformRouter()
     private let imageProcessor = ImageProcessor()
     private let imageResolutionCache = ImageResolutionCache()
+    private let previewResolutionCache = ImageResolutionCache(capacity: ImagePreviewPolicy.maximumCachedImages)
     private var selectedDownloadedImage: DownloadedImage?
     private var activeOperation: Task<Void, Never>?
     private var clipboardReadinessTask: Task<Void, Never>?
@@ -42,7 +44,9 @@ final class ExtractorViewModel: ObservableObject {
     private var operationGate = TaskGenerationGate()
     private var clipboardIngestor = ClipboardIngestor()
     private var pendingClipboardItem: ClipboardExtractionItem?
-    private var pendingInternalRetry: PendingInternalRetry?
+    private var extractionContext: ExtractionRetryContext?
+    private var suspendedExtraction: ExtractionRetryContext?
+    private var extractionTail: Task<Void, Never>?
     private var latestClipboardObservationID: ClipboardObservationID?
     private var attemptSequence: ExtractionAttemptSequence
     private var sceneIsActive = false
@@ -71,6 +75,7 @@ final class ExtractorViewModel: ObservableObject {
 
     deinit {
         activeOperation?.cancel()
+        extractionTail?.cancel()
         clipboardReadinessTask?.cancel()
         elapsedTask?.cancel()
         toastTask?.cancel()
@@ -79,6 +84,7 @@ final class ExtractorViewModel: ObservableObject {
     var platformStatusText: String {
         result?.platform.displayName ?? detectedPlatform?.displayName ?? "等待链接"
     }
+    var canInterruptExtraction: Bool { extractionContext != nil }
 
     var elapsedStatusText: String {
         String(format: "%.1f 秒", elapsedSeconds)
@@ -139,6 +145,16 @@ final class ExtractorViewModel: ObservableObject {
             appActiveSince = nil
             clipboardReadinessTask?.cancel()
             clipboardReadinessTask = nil
+            if let context = extractionContext {
+                suspendedExtraction = context
+                activeOperation?.cancel()
+                activeOperation = nil
+                operationGate.invalidate()
+                automaticExtractionState = .paused(context.nextAttempt)
+                isLoading = false
+                isWaitingForInternalRetry = false
+                stopElapsedTimer()
+            }
         }
     }
 
@@ -239,6 +255,13 @@ final class ExtractorViewModel: ObservableObject {
             startExtraction(rawInput: item.sourceText, trigger: .clipboardAuto(item))
         case let .queued(item):
             latestClipboardObservationID = item.observationID
+            if extractionContext != nil {
+                sourceText = item.sourceText
+                pendingClipboardItem = nil
+                clipboardIngestor.markAutoAttempt(item)
+                startExtraction(rawInput: item.sourceText, trigger: .clipboardAuto(item))
+                return
+            }
             pendingClipboardItem = item
             lifecycleTrace.record(
                 event: "auto_request_pending",
@@ -252,6 +275,17 @@ final class ExtractorViewModel: ObservableObject {
         case let .unsupported(observationID):
             latestClipboardObservationID = observationID
             pendingClipboardItem = nil
+            if extractionContext != nil {
+                activeOperation?.cancel()
+                activeOperation = nil
+                operationGate.invalidate()
+                extractionContext = nil
+                suspendedExtraction = nil
+                isLoading = false
+                isWaitingForInternalRetry = false
+                automaticExtractionState = .cancelled
+                stopElapsedTimer()
+            }
             lifecycleTrace.record(
                 event: "clipboard_unsupported",
                 observation: observationID.changeCount,
@@ -336,11 +370,11 @@ final class ExtractorViewModel: ObservableObject {
         startExtraction(rawInput: sourceText, trigger: .manual)
     }
 
-    private func startExtraction(rawInput: String, trigger: ExtractionTrigger) {
+    private func startExtraction(rawInput: String, trigger: ExtractionTrigger, startingAt: Int = 1) {
         if trigger.isManual {
             clipboardReadinessTask?.cancel()
             clipboardReadinessTask = nil
-            pendingInternalRetry = nil
+            suspendedExtraction = nil
             isWaitingForInternalRetry = false
         }
         if !trigger.isManual, !sceneIsActive {
@@ -352,7 +386,11 @@ final class ExtractorViewModel: ObservableObject {
             ))
             return
         }
+        let previous = extractionTail
+        previous?.cancel()
         activeOperation?.cancel()
+        suspendedExtraction = nil
+        extractionContext = ExtractionRetryContext(rawInput: rawInput, trigger: trigger, nextAttempt: startingAt)
         let generation = operationGate.begin()
         let attempt = beginAttempt(trigger: trigger, generation: generation)
         let candidate = urlExtractor.extractFirstSupportedURL(from: rawInput)
@@ -374,8 +412,35 @@ final class ExtractorViewModel: ObservableObject {
         )
         activeOperation = Task { @MainActor [weak self] in
             guard let self else { return }
-            await self.performExtraction(rawInput: rawInput, trigger: trigger, attempt: attempt)
+            await previous?.value
+            guard !Task.isCancelled, operationGate.accepts(generation) else { return }
+            do {
+                try await ContinuousExtractionRetry.run(startingAt: startingAt) { number in
+                    guard self.sceneIsActive, self.sourceText == rawInput, self.operationGate.accepts(generation) else { return false }
+                    self.extractionContext?.nextAttempt = number
+                    self.automaticExtractionState = .extracting(number)
+                    self.isWaitingForInternalRetry = false
+                    let identity = number == startingAt ? attempt : self.beginAttempt(
+                        trigger: trigger.clipboardItem.map { .internalAutoRetry($0) } ?? .manual, generation: generation)
+                    return await self.performExtraction(rawInput: rawInput, trigger: trigger, attempt: identity)
+                } waiting: { number in
+                    self.extractionContext?.nextAttempt = number + 1
+                    self.automaticExtractionState = .waitingRetry(number + 1)
+                    self.isWaitingForInternalRetry = true
+                    self.isLoading = true
+                    self.errorMessage = nil
+                    self.phaseText = "正在自动重试"
+                    self.statusMessage = "暂未获取到内容，正在自动重试（第 \(number + 1) 次）…"
+                }
+            } catch { /* cancellation is handled by the owning lifecycle/input operation */ }
+            guard operationGate.accepts(generation) else { return }
+            extractionContext = nil
+            isWaitingForInternalRetry = false
+            isLoading = false
+            activeOperation = nil
+            startPendingClipboardIfNeeded()
         }
+        extractionTail = activeOperation
     }
 
     func cancelActiveOperation() {
@@ -383,7 +448,9 @@ final class ExtractorViewModel: ObservableObject {
         activeOperation?.cancel()
         activeOperation = nil
         operationGate.invalidate()
-        pendingInternalRetry = nil
+        extractionContext = nil
+        suspendedExtraction = nil
+        automaticExtractionState = .cancelled
         isWaitingForInternalRetry = false
         stopElapsedTimer()
         isLoading = false
@@ -398,7 +465,7 @@ final class ExtractorViewModel: ObservableObject {
         rawInput: String,
         trigger: ExtractionTrigger,
         attempt: ExtractionAttemptIdentity
-    ) async {
+    ) async -> Bool {
         let generation = attempt.taskGenerationID
         startElapsedTimer()
         isLoading = true
@@ -438,8 +505,11 @@ final class ExtractorViewModel: ObservableObject {
                 requestID: generation.uuidString
             )
             try Task.checkCancellation()
-            guard operationGate.accepts(generation) else { return }
+            guard operationGate.accepts(generation) else { return false }
+            guard !parsed.images.isEmpty || !parsed.videos.isEmpty else { throw MediaError.missingMedia }
             await imageResolutionCache.removeAll()
+            await previewResolutionCache.removeAll()
+            guard operationGate.accepts(generation), !Task.isCancelled else { return false }
             result = parsed
             environment.recordMotionCandidates(parsed)
             selectedImageIndex = 0
@@ -465,8 +535,9 @@ final class ExtractorViewModel: ObservableObject {
                 resultMediaCount: parsed.images.count + parsed.videos.count
             )
             preparePlayer()
+            automaticExtractionState = .success
         } catch {
-            guard operationGate.accepts(generation) else { return }
+            guard operationGate.accepts(generation) else { return false }
             let failureStage = ColdLaunchFailureStage.classify(error)
             recordAttemptEvent(
                 event: "attempt_failure",
@@ -476,20 +547,11 @@ final class ExtractorViewModel: ObservableObject {
                 failureStage: failureStage,
                 failureErrorType: TraceSanitizer.safeReason(error)
             )
-            if let item = trigger.clipboardItem,
-               ColdLaunchRetryPolicy.shouldRetry(
-                    error: error,
-                    attempt: attempt,
-                    isCurrentGeneration: true,
-                    latestClipboardObservationID: latestClipboardObservationID
-               ) {
+            if !Task.isCancelled, ContinuousExtractionRetry.isRetryable(error) {
                 errorMessage = nil
-                isWaitingForInternalRetry = true
-                phaseText = "正在重试"
-                statusMessage = "首次自动提取未完成，正在自动重试"
-                scheduleInternalRetry(rawInput: rawInput, item: item)
-                return
+                return true
             }
+            automaticExtractionState = Task.isCancelled ? .cancelled : .terminal
             if !ExtractionTaskOutcomePolicy.shouldPresentFailure(
                 isCurrent: true,
                 isCancelled: Task.isCancelled || failureStage == .cancellation
@@ -521,126 +583,36 @@ final class ExtractorViewModel: ObservableObject {
                 )
             }
         }
-        guard operationGate.accepts(generation) else { return }
+        guard operationGate.accepts(generation) else { return false }
         stopElapsedTimer()
         isWaitingForInternalRetry = false
         isLoading = false
-        activeOperation = nil
-        startPendingClipboardIfNeeded()
-    }
-
-    private func scheduleInternalRetry(rawInput: String, item: ClipboardExtractionItem) {
-        let generation = operationGate.begin()
-        let attempt = attemptSequence.beginInternalRetry(generation: generation, item: item)
-        recordAttemptEvent(
-            event: "internal_retry_scheduled",
-            attempt: attempt,
-            rawInput: rawInput,
-            candidate: URL(string: item.supportedURLKey),
-            note: "backoff_350ms"
-        )
-        activeOperation = Task { @MainActor [weak self] in
-            do {
-                try await Task.sleep(nanoseconds: 350_000_000)
-            } catch {
-                return
-            }
-            guard let self, self.operationGate.accepts(generation) else { return }
-            guard self.sceneIsActive else {
-                self.pendingInternalRetry = PendingInternalRetry(
-                    rawInput: rawInput,
-                    item: item,
-                    attempt: attempt
-                )
-                self.activeOperation = nil
-                self.recordAttemptEvent(
-                    event: "internal_retry_waiting_for_active_scene",
-                    attempt: attempt,
-                    rawInput: rawInput,
-                    candidate: URL(string: item.supportedURLKey)
-                )
-                return
-            }
-            guard ColdLaunchRetryPolicy.ownsLatestObservation(
-                    original: item.observationID,
-                    latest: self.latestClipboardObservationID,
-                    isCurrentGeneration: true
-                  )
-            else {
-                self.recordAttemptEvent(
-                    event: "internal_retry_superseded",
-                    attempt: attempt,
-                    rawInput: rawInput,
-                    candidate: URL(string: item.supportedURLKey),
-                    note: self.sceneIsActive ? "newClipboardObservation" : "sceneInactive"
-                )
-                self.stopElapsedTimer()
-                self.isWaitingForInternalRetry = false
-                self.isLoading = false
-                self.activeOperation = nil
-                self.phaseText = "等待新的链接"
-                self.statusMessage = self.pendingClipboardItem == nil ? "自动重试已停止" : "正在处理最新剪贴板链接"
-                self.startPendingClipboardIfNeeded()
-                return
-            }
-            self.recordAttemptEvent(
-                event: "internal_retry_started",
-                attempt: attempt,
-                rawInput: rawInput,
-                candidate: URL(string: item.supportedURLKey)
-            )
-            self.isWaitingForInternalRetry = false
-            await self.performExtraction(
-                rawInput: rawInput,
-                trigger: .internalAutoRetry(item),
-                attempt: attempt
-            )
-        }
+        return false
     }
 
     private func resumePendingInternalRetryIfNeeded() {
-        guard let pendingInternalRetry, sceneIsActive else { return }
-        let generation = pendingInternalRetry.attempt.taskGenerationID
-        guard operationGate.accepts(generation) else {
-            self.pendingInternalRetry = nil
-            return
-        }
-        guard ColdLaunchRetryPolicy.ownsLatestObservation(
-            original: pendingInternalRetry.item.observationID,
-            latest: latestClipboardObservationID,
-            isCurrentGeneration: true
-        ) else {
-            recordAttemptEvent(
-                event: "internal_retry_superseded",
-                attempt: pendingInternalRetry.attempt,
-                rawInput: pendingInternalRetry.rawInput,
-                candidate: URL(string: pendingInternalRetry.item.supportedURLKey),
-                note: "newClipboardObservation"
-            )
-            self.pendingInternalRetry = nil
+        guard let pending = suspendedExtraction, sceneIsActive, sourceText == pending.rawInput else { return }
+        suspendedExtraction = nil
+        startExtraction(rawInput: pending.rawInput, trigger: pending.trigger, startingAt: pending.nextAttempt)
+    }
+
+    func sourceInputChanged() {
+        if let context = extractionContext, context.rawInput != sourceText {
+            activeOperation?.cancel()
+            activeOperation = nil
+            operationGate.invalidate()
+            extractionContext = nil
+            suspendedExtraction = nil
             isWaitingForInternalRetry = false
             isLoading = false
-            activeOperation = nil
-            startPendingClipboardIfNeeded()
-            return
+            automaticExtractionState = .cancelled
+            stopElapsedTimer()
         }
-        self.pendingInternalRetry = nil
-        isWaitingForInternalRetry = false
-        recordAttemptEvent(
-            event: "internal_retry_started",
-            attempt: pendingInternalRetry.attempt,
-            rawInput: pendingInternalRetry.rawInput,
-            candidate: URL(string: pendingInternalRetry.item.supportedURLKey),
-            note: "resumedAfterActiveScene"
-        )
-        activeOperation = Task { @MainActor [weak self] in
-            guard let self else { return }
-            await self.performExtraction(
-                rawInput: pendingInternalRetry.rawInput,
-                trigger: .internalAutoRetry(pendingInternalRetry.item),
-                attempt: pendingInternalRetry.attempt
-            )
-        }
+        detectPlatform()
+    }
+
+    func clipboardChanged(autoEnabled: Bool, isEditorFocused: Bool) {
+        scheduleClipboardInspection(autoEnabled: autoEnabled, isEditorFocused: isEditorFocused)
     }
 
     private func beginAttempt(
@@ -708,8 +680,18 @@ final class ExtractorViewModel: ObservableObject {
 
     func applyWebSnapshot(_ snapshot: WebPageSnapshot) {
         guard let platform = detectedPlatform else { return }
+        activeOperation?.cancel()
+        activeOperation = nil
+        extractionContext = nil
+        suspendedExtraction = nil
+        isLoading = false
+        isWaitingForInternalRetry = false
+        stopElapsedTimer()
         operationGate.invalidate()
-        Task { await imageResolutionCache.removeAll() }
+        Task {
+            await imageResolutionCache.removeAll()
+            await previewResolutionCache.removeAll()
+        }
         do {
             result = try environment.parseWebSnapshot(snapshot, platform: platform)
             if let result { environment.recordMotionCandidates(result) }
@@ -721,11 +703,13 @@ final class ExtractorViewModel: ObservableObject {
             phaseText = "浏览器解析完成"
             statusMessage = "WebKit fallback 解析完成"
             showsWebFallback = false
+            automaticExtractionState = .success
             preparePlayer()
             showToast("浏览器页面解析完成")
         } catch {
             errorMessage = "浏览器解析失败：" + userFacingMessage(for: error)
             phaseText = "浏览器解析失败"
+            automaticExtractionState = .terminal
         }
     }
 
@@ -753,7 +737,7 @@ final class ExtractorViewModel: ObservableObject {
         statusMessage = phaseText
         do {
             let resolution: CandidateResolution<DownloadedImage, ImageCandidate>
-            if let cached = await imageResolutionCache.value(for: asset) {
+            if let cached = await previewResolutionCache.value(for: asset) {
                 resolution = CandidateResolution(
                     value: cached,
                     candidate: cached.candidate,
@@ -765,15 +749,12 @@ final class ExtractorViewModel: ObservableObject {
                     platform: result.platform,
                     requestID: result.debug.requestID
                 )
-                if result.platform != .xiaohongshu
-                    || !ImageCandidatePolicy.saveable([resolution.value.candidate], platform: result.platform).isEmpty {
-                    await imageResolutionCache.insert(resolution.value, for: asset)
-                }
+                await previewResolutionCache.insert(resolution.value, for: asset)
             }
             try Task.checkCancellation()
             guard operationGate.accepts(generation), index == selectedImageIndex else { return }
             selectedDownloadedImage = resolution.value
-            if let cgImage = imageProcessor.downsample(data: resolution.value.data, maximumPixelSize: 1600) {
+            if let cgImage = imageProcessor.downsample(data: resolution.value.data, maximumPixelSize: CGFloat(ImagePreviewPolicy.maximumPixelSize)) {
                 previewImage = UIImage(cgImage: cgImage)
             }
             successfulPreviewIndices.insert(index)
@@ -810,7 +791,7 @@ final class ExtractorViewModel: ObservableObject {
     func copyCurrentImageURL() {
         guard let result, result.images.indices.contains(selectedImageIndex) else { return }
         let fallback = result.images[selectedImageIndex].candidates.first?.url
-        guard let url = selectedDownloadedImage?.sourceURL ?? fallback else {
+        guard let url = fallback ?? selectedDownloadedImage?.sourceURL else {
             showToast("当前图片没有可复制的链接")
             return
         }
@@ -1090,9 +1071,11 @@ final class ExtractorViewModel: ObservableObject {
         fallbackURL = nil
         showsWebFallback = false
         pendingClipboardItem = nil
-        pendingInternalRetry = nil
+        extractionContext = nil
+        suspendedExtraction = nil
+        automaticExtractionState = .idle
         resetPreviewState()
-        Task { await imageResolutionCache.removeAll() }
+        Task { await imageResolutionCache.removeAll(); await previewResolutionCache.removeAll() }
     }
 
     private func resetPreviewState() {
@@ -1256,10 +1239,10 @@ final class ExtractorViewModel: ObservableObject {
 #endif
 }
 
-private struct PendingInternalRetry {
+private struct ExtractionRetryContext {
     var rawInput: String
-    var item: ClipboardExtractionItem
-    var attempt: ExtractionAttemptIdentity
+    var trigger: ExtractionTrigger
+    var nextAttempt: Int
 }
 
 private enum ExtractionTrigger {

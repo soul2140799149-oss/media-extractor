@@ -29,7 +29,7 @@ public actor ImageDownloader {
         let recorder = ParseTraceRecorder(requestID: requestID ?? UUID().uuidString)
         let traceID = recorder.requestID
         let selectable = purpose == .preview
-            ? ImageCandidatePolicy.previewable(candidates, platform: platform)
+            ? ImagePreviewPolicy.candidates(candidates, platform: platform)
             : ImageCandidatePolicy.saveable(candidates, platform: platform)
         guard !selectable.isEmpty else { throw MediaError.noVerifiedCleanCandidate }
         var resolution = try await resolver.resolve(selectable) { candidate, index in
@@ -39,7 +39,7 @@ public actor ImageDownloader {
                     headers: candidate.headers,
                     purpose: .image,
                     platform: platform,
-                    maximumBodyBytes: maximumBytes,
+                    maximumBodyBytes: purpose == .preview ? min(maximumBytes, 12 * 1024 * 1024) : maximumBytes,
                     maximumRedirects: 5,
                     trace: NetworkTraceContext(
                         requestID: traceID,
@@ -50,10 +50,12 @@ public actor ImageDownloader {
                     )
                 )
             )
-            let validation = try self.validator.validateImage(data: response.body, contentType: response.contentType)
+            try self.validator.validateImage(data: response.body, contentType: response.contentType)
+            let data = purpose == .preview ? try ImageProcessor().previewData(response.body) : response.body
+            let validation = try self.validator.validateImage(data: data, contentType: purpose == .preview ? "image/jpeg" : response.contentType)
             return DownloadedImage(
-                data: response.body,
-                contentType: response.contentType,
+                data: data,
+                contentType: purpose == .preview ? "image/jpeg" : response.contentType,
                 sourceURL: response.finalURL,
                 candidate: candidate,
                 actualUTI: validation.actualUTI,

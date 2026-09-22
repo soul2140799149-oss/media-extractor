@@ -22,6 +22,9 @@ struct DouyinMapper {
         var images: [ImageAsset] = []
         var videos: [VideoAsset] = []
         if let item = page.item {
+            if let workID = page.workID {
+                LiveDebugStore.shared.record(workID: workID, name: "dy_http_detail", value: item)
+            }
             images = imageAssets(from: item, referer: response.finalURL)
             if images.isEmpty, let video = videoAsset(from: item, referer: response.finalURL) {
                 videos = [video]
@@ -210,6 +213,9 @@ struct DouyinMapper {
         }
         let ranked = ProviderParsing.rankImageCandidates(candidates)
         guard !ranked.isEmpty else { return nil }
+        if let workID = DouyinHTMLParser.workID(from: referer) {
+            LiveDebugStore.shared.record(workID: workID, name: "dy_image_\(index)", value: ["sourceArray": path, "image": image])
+        }
         return ImageAsset(
             id: "douyin-image-\(index)",
             index: index,

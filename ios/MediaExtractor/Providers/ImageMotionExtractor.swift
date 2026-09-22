@@ -3,7 +3,19 @@ import Foundation
 /// Image-local resources only. This never reads a post's ordinary video node.
 enum ImageMotionExtractor {
     static func douyin(_ image: [String: Any], referer: URL) -> ImageMotionResource? {
-        guard let video = image["video"] as? [String: Any] ?? image["motion"] as? [String: Any] else { return nil }
+        var video = image["video"] as? [String: Any] ?? image["motion"] as? [String: Any] ?? [:]
+        for key in ["play_addr_h264", "play_addr", "download_addr"] where video[key] == nil { video[key] = image[key] }
+        if video["play_addr"] == nil { video["play_addr"] = image["video_play_addr"] }
+        if video["download_addr"] == nil { video["download_addr"] = image["video_download_addr"] }
+        let explicitlyLive = ProviderParsing.bool(image, keys: "is_live_photo", "isLivePhoto", "livePhoto") == true
+            || ["live_photo_type", "livePhotoType", "clip_type"].contains { ProviderParsing.firstInt(image, keys: $0) != nil }
+        if video["play_addr"] == nil, video["playAddr"] == nil,
+           let id = ProviderParsing.firstText(video, keys: "uri")
+                ?? ProviderParsing.firstText(image, keys: "video_id")
+                ?? (explicitlyLive ? ProviderParsing.firstText(image, keys: "uri") : nil) {
+            video["play_addr"] = ["uri": id]
+        }
+        guard !video.isEmpty else { return nil }
         var candidates: [VideoVariant] = []
         for (priority, names) in [
             ["play_addr_h264", "playAddrH264"], ["play_addr", "playAddr"],
@@ -21,9 +33,15 @@ enum ImageMotionExtractor {
             for (mirror, url) in urls.enumerated() {
                 let classification = DouyinWatermarkClassifier.classify(field: field, url: url, local: address, parent: video)
                 guard classification.risk != .watermarkedKnown, url.pathExtension.lowercased() != "m3u8" else { continue }
+                let source: String
+                if (image["video"] as? [String: Any])?[field] != nil { source = "image.video.\(field)" }
+                else if image[field] != nil { source = "image.\(field)" }
+                else if field == "play_addr", image["video_play_addr"] != nil { source = "image.video_play_addr" }
+                else if field == "download_addr", image["video_download_addr"] != nil { source = "image.video_download_addr" }
+                else { source = "image.video.\(field).uri_fallback" }
                 candidates.append(VideoVariant(
                     id: "motion-\(field)-\(mirror)", url: url, priority: priority * 100 + mirror,
-                    headers: HTTPClient.defaultHeaders(referer: referer, purpose: .video), sourceField: "image.video.\(field)",
+                    headers: HTTPClient.defaultHeaders(referer: referer, purpose: .video), sourceField: source,
                     progressive: true, watermarkRisk: classification.risk,
                     sourceTrust: priority == 3 ? .displayUnknown : .originalProbable,
                     platform: .douyin, classifierReason: classification.evidence,
@@ -38,7 +56,8 @@ enum ImageMotionExtractor {
         if let video = image["video"] as? [String: Any], !video.isEmpty { return true }
         if let motion = image["motion"] as? [String: Any], !motion.isEmpty { return true }
         if ProviderParsing.bool(image, keys: "is_live_photo", "isLivePhoto", "livePhoto") == true { return true }
-        return ProviderParsing.firstInt(image, keys: "live_photo_type", "livePhotoType") != nil
+        if ["live_photo_type", "livePhotoType", "clip_type", "image_type"].contains(where: { ProviderParsing.firstInt(image, keys: $0) != nil }) { return true }
+        return ["video_id", "uri", "video_play_addr", "video_download_addr", "play_addr", "play_addr_h264", "download_addr"].contains { image[$0] != nil }
     }
 
     static func xiaohongshu(_ image: [String: Any], referer: URL) -> ImageMotionResource? {

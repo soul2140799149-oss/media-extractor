@@ -65,12 +65,16 @@ private final class DouyinMotionPageLoader: NSObject, WKNavigationDelegate {
                             }
                             snapshot.cookieHeaders = headers
                             best = snapshot
+                            LiveDebugStore.shared.record(workID: workID, name: "dy_web_status", value: snapshot.diagnostics ?? [:])
+                            if let raw = snapshot.detailJSON, let object = ProviderParsing.jsonObject(raw) {
+                                LiveDebugStore.shared.record(workID: workID, name: "dy_rsc_detail", value: object)
+                            }
                             let hasMotion = snapshot.slides.contains { slide in
                                 guard let video = ProviderParsing.jsonObject(slide.videoJSON) as? [String: Any] else { return false }
                                 return ImageMotionExtractor.douyin(["video": video], referer: url) != nil
                             }
                             if snapshot.source == "rsc" && hasMotion { finish(.success(snapshot)); return }
-                            if snapshot.source == "dom", activated < imageCount {
+                            if snapshot.source == "dom", !snapshot.slides.isEmpty, activated < imageCount {
                                 let script = "(() => { const s = document.querySelectorAll('.dySwiperSlide')[\(activated)]; if (!s) return; const w = s.closest('.swiper,.swiper-container'); if (w && w.swiper) w.swiper.slideTo(\(activated)); else s.scrollIntoView({block:'nearest',inline:'center'}); })()"
                                 _ = try? await web.evaluateJavaScript(script)
                                 activated += 1

@@ -82,6 +82,9 @@ struct HomeView: View {
             )
             model.noteLifecycleEvent("scene_\(phase.diagnosticName)")
         }
+        .onReceive(NotificationCenter.default.publisher(for: UIPasteboard.changedNotification)) { _ in
+            model.clipboardChanged(autoEnabled: autoClipboardRead, isEditorFocused: inputIsFocused)
+        }
     }
 
     private var header: some View {
@@ -153,7 +156,7 @@ struct HomeView: View {
                     .padding(.vertical, 8)
                     .frame(minHeight: 148)
                     .background(Color.clear)
-                    .onChange(of: model.sourceText) { _, _ in model.detectPlatform() }
+                    .onChange(of: model.sourceText) { _, _ in model.sourceInputChanged() }
             }
             .background(AppTheme.insetBackground)
             .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
@@ -187,7 +190,7 @@ struct HomeView: View {
                 }
                 .buttonStyle(AppButtonStyle(variant: .primary))
                 .disabled(
-                    (model.isLoading && !model.isWaitingForInternalRetry)
+                    (model.isLoading && !model.canInterruptExtraction)
                     || model.sourceText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 )
             }

@@ -47,4 +47,17 @@ public struct ImageProcessor {
         }
         return output as Data
     }
+
+    public func previewData(_ data: Data) throws -> Data {
+        guard let image = downsample(data: data, maximumPixelSize: CGFloat(ImagePreviewPolicy.maximumPixelSize)) else {
+            throw MediaError.mediaValidation("无法生成低清预览。")
+        }
+        let output = NSMutableData()
+        guard let destination = CGImageDestinationCreateWithData(output, UTType.jpeg.identifier as CFString, 1, nil) else {
+            throw MediaError.mediaValidation("无法创建预览。")
+        }
+        CGImageDestinationAddImage(destination, image, [kCGImageDestinationLossyCompressionQuality: 0.65] as CFDictionary)
+        guard CGImageDestinationFinalize(destination) else { throw MediaError.mediaValidation("预览编码失败。") }
+        return output as Data
+    }
 }

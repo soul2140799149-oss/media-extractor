@@ -260,6 +260,7 @@ public actor HTTPClient {
     public func download(
         _ request: HTTPRequest,
         retryPolicy: RetryPolicy? = nil,
+        allowHTTPErrorResponse: Bool = false,
         progress: @escaping @Sendable (Int64, Int64?) -> Void = { _, _ in }
     ) async throws -> HTTPDownloadedFile {
         let policy = retryPolicy ?? defaultRetryPolicy
@@ -296,7 +297,7 @@ public actor HTTPClient {
                 continue
             }
             let contentType = Self.header("Content-Type", from: result.response)?.lowercased()
-            guard (200..<300).contains(status) else {
+            guard (200..<300).contains(status) || allowHTTPErrorResponse else {
                 try? FileManager.default.removeItem(at: result.fileURL)
                 throw NetworkError.httpStatus(status, contentType)
             }

@@ -22,6 +22,22 @@ func motionAddressOrder() throws {
     #expect(!ImageMotionExtractor.suspectsDouyinLive(["video": [:]]))
 }
 
+@Test("Live detection remains separate from motion resolution across image-local address fields")
+func liveHintWithoutMotionAndTopLevelFields() throws {
+    for key in ["live_photo_type", "clip_type", "image_type", "is_live_photo", "video_id", "uri"] {
+        #expect(ImageMotionExtractor.suspectsDouyinLive([key: key == "is_live_photo" ? true : 1]))
+    }
+    let hinted = ImageAsset(id: "hint", index: 0, livePhotoHint: true)
+    #expect(hinted.isLiveCandidate)
+    #expect(hinted.motionURL == nil)
+    for key in ["video_play_addr", "video_download_addr", "play_addr", "play_addr_h264", "download_addr"] {
+        let resource = try #require(ImageMotionExtractor.douyin([key: ["url_list": ["https://v3.douyinvod.com/local.mp4"]]], referer: noteURL))
+        #expect(resource.candidates.first?.sourceField == "image.\(key)")
+    }
+    #expect(ImageMotionExtractor.douyin(["uri": "static-image-resource"], referer: noteURL) == nil)
+    #expect(ImageMotionExtractor.douyin(["is_live_photo": true, "uri": "motion-resource"], referer: noteURL) != nil)
+}
+
 @Test("XHS requires livePhoto true and uses only h264 item fields with isolated headers")
 func xhsMotionStrictFields() throws {
     let fields: [String: Any] = ["masterUrl": "https://sns-video-bd.xhscdn.com/a.mp4", "backupUrls": ["https://sns-video-bd.xhscdn.com/b.mp4"], "backupUrl": "https://sns-video-bd.xhscdn.com/c.mp4", "url": "https://sns-video-bd.xhscdn.com/d.mp4"]
@@ -63,15 +79,15 @@ private actor PhaseWebFallback: DouyinMotionFallback {
     }
 }
 
-@Test("TEST-DY-LIVE-003/004 HTTP missing live motion invokes WebKit; ordinary still does not")
+@Test("note galleries with no motion invoke bounded WebKit even when HTTP omits Live flags")
 func phaseWebFallbackGating() async throws {
     for live in [false, true] {
         let transport = try PhasePageTransport(live: live)
         let web = PhaseWebFallback()
         let result = try await DouyinProvider(client: HTTPClient(transport: transport), motionFallback: web).parse(sourceText: "fixture", sourceURL: noteURL)
-        #expect(await web.calls == (live ? 1 : 0))
+        #expect(await web.calls == 1)
         #expect(await transport.calls == 1) // slidesinfo is disabled by default
-        #expect((result.images[0].motionURL != nil) == live)
+        #expect(result.images[0].motionURL != nil)
     }
 }
 
@@ -94,6 +110,10 @@ func rscJSONAndPairing() throws {
     let text = try #require(context.evaluateScript(DouyinMotionPageScript.source(workID: "123"))?.toString())
     #expect(context.exception == nil)
     let snapshot = try JSONDecoder().decode(DouyinMotionSnapshot.self, from: Data(text.utf8))
+    #expect(snapshot.diagnostics?["scriptCount"] == "2")
+    #expect(snapshot.diagnostics?["targetAwemeFound"] == "true")
+    #expect(snapshot.diagnostics?["rscImagesWithVideo"] == "2")
+    #expect(snapshot.detailJSON != nil)
     #expect(snapshot.slides.map(\.sourceIndex) == [0, 1, 2])
     let stills = DouyinMapper().imageAssets(from: ["images": images.map { ["urlList": $0["urlList"]!] }], referer: noteURL)
     let original = MediaResult(platform: .douyin, sourceURL: noteURL, resolvedURL: noteURL, contentType: .image, title: "fixture", images: stills, metadata: ["contentID": "123"])

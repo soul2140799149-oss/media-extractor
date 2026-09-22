@@ -11,7 +11,7 @@ private actor ProbeTransport: HTTPTransport {
     func download(for request: URLRequest, maximumBytes: Int, progress: @escaping @Sendable (Int64, Int64?) -> Void) async throws -> (URL, HTTPURLResponse) {
         requests.append(request)
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try Data(repeating: 1, count: 1024).write(to: url)
+        try (Data([0, 0, 0, 24]) + Data("ftypisom".utf8) + Data(repeating: 1, count: 1012)).write(to: url)
         files.append(url)
         return (url, HTTPURLResponse(url: request.url!, statusCode: statuses.removeFirst(), httpVersion: nil, headerFields: ["Content-Type": "video/mp4", "Content-Length": "1024"])!)
     }
@@ -52,7 +52,7 @@ func motionRefreshIsBounded() async {
         _ = try await MotionProbe(client: HTTPClient(transport: transport), inspector: StubMotionInspector()).download(
             candidates: [probeCandidate("old")], platform: .douyin, refresh: { await count.refresh() })
         Issue.record("expected 403")
-    } catch { #expect(MotionProbe.status(for: error) == "MOTION 403") }
+    } catch { #expect(MotionProbe.status(for: error) == "MOTION HTTP 403") }
     #expect(await count.count == 1)
     #expect(await transport.requests.count == 2)
 }
