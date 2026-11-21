@@ -224,12 +224,12 @@ func cancellationDoesNotSaveStill() async {
     #expect(!saved)
 }
 
-private func makeStill(in directory: URL) throws -> URL {
+private func makeStill(in directory: URL, size: Int = 32) throws -> URL {
     let url = directory.appendingPathComponent("source.jpg")
-    let context = try #require(CGContext(data: nil, width: 32, height: 32, bitsPerComponent: 8, bytesPerRow: 128,
+    let context = try #require(CGContext(data: nil, width: size, height: size, bitsPerComponent: 8, bytesPerRow: size * 4,
         space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
     context.setFillColor(CGColor(red: 0.2, green: 0.5, blue: 0.8, alpha: 1))
-    context.fill(CGRect(x: 0, y: 0, width: 32, height: 32))
+    context.fill(CGRect(x: 0, y: 0, width: size, height: size))
     let image = try #require(context.makeImage())
     let dest = try #require(CGImageDestinationCreateWithURL(url as CFURL, UTType.jpeg.identifier as CFString, 1, nil))
     CGImageDestinationAddImage(dest, image, [kCGImagePropertyOrientation: 6] as CFDictionary)
@@ -241,21 +241,21 @@ func makeAudibleMovie(in directory: URL) async throws -> URL {
     try await makeMotionMovie(in: directory, audible: true)
 }
 
-func makeMotionMovie(in directory: URL, audible: Bool) async throws -> URL {
+func makeMotionMovie(in directory: URL, audible: Bool, size: Int = 32, frames: Int = 30) async throws -> URL {
     let videoURL = directory.appendingPathComponent("video.mov")
     let writer = try AVAssetWriter(outputURL: videoURL, fileType: .mov)
-    let input = AVAssetWriterInput(mediaType: .video, outputSettings: [AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: 32, AVVideoHeightKey: 32])
+    let input = AVAssetWriterInput(mediaType: .video, outputSettings: [AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: size, AVVideoHeightKey: size])
     let adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input, sourcePixelBufferAttributes: [
         kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32ARGB,
-        kCVPixelBufferWidthKey as String: 32, kCVPixelBufferHeightKey as String: 32,
+        kCVPixelBufferWidthKey as String: size, kCVPixelBufferHeightKey as String: size,
     ])
     writer.add(input)
     #expect(writer.startWriting())
     writer.startSession(atSourceTime: .zero)
-    for frame in 0..<30 {
+    for frame in 0..<frames {
         while !input.isReadyForMoreMediaData { try await Task.sleep(nanoseconds: 2_000_000) }
         var pixel: CVPixelBuffer?
-        CVPixelBufferCreate(kCFAllocatorDefault, 32, 32, kCVPixelFormatType_32ARGB, nil, &pixel)
+        CVPixelBufferCreate(kCFAllocatorDefault, size, size, kCVPixelFormatType_32ARGB, nil, &pixel)
         let buffer = try #require(pixel)
         CVPixelBufferLockBaseAddress(buffer, [])
         let base = try #require(CVPixelBufferGetBaseAddress(buffer))
@@ -416,11 +416,12 @@ private final class LiveValidationCompletion: @unchecked Sendable {
 }
 
 @Test("Apple Photos recognizes an assembled Live Photo with no audio track")
+@MainActor
 func appleRecognizesSilentLivePhoto() async throws {
     let directory = try LivePhotoWorkspace.create()
     defer { LivePhotoWorkspace.cleanup(directory) }
-    let still = try makeStill(in: directory)
-    let movie = try await makeMotionMovie(in: directory, audible: false)
+    let still = try makeStill(in: directory, size: 256)
+    let movie = try await makeMotionMovie(in: directory, audible: false, size: 256, frames: 90)
     let pair = try await LivePhotoAssembler().assemble(stillImageURL: still, motionVideoURL: movie)
     defer { LivePhotoWorkspace.cleanup(pair.temporaryDirectory) }
     let output = try await MotionAssetInspector().inspect(pair.pairedVideoURL)
@@ -432,7 +433,7 @@ func appleRecognizesSilentLivePhoto() async throws {
             if info[PHLivePhotoInfoIsDegradedKey] as? Bool == true { return }
             if let error = info[PHLivePhotoInfoErrorKey] as? Error { completion.finish(.failure(error)) }
             else if let photo, photo.size.width > 0, photo.size.height > 0 { completion.finish(.success(())) }
-            else { completion.finish(.failure(LivePhotoError.pairedPhotoValidationFailed)) }
+            else { completion.finish(.failure(MediaError.mediaValidation("PHLivePhoto resource validation: photo=\(photo != nil), size=\(String(describing: photo?.size)), info=\(info)"))) }
         }
         DispatchQueue.global().asyncAfter(deadline: .now() + 15) {
             if completion.finish(.failure(LivePhotoError.pairedPhotoValidationFailed)) {
