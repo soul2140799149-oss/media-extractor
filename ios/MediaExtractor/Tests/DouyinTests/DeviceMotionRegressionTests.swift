@@ -43,6 +43,20 @@ func executedRSCFrames() throws {
     #expect(snapshot.slides[0].videoJSON.contains("motion.mp4"))
 }
 
+@Test("device RSC empty play arrays retain the image-local video URI fallback")
+func deviceEmptyPlayArrayRetainsVideoURI() throws {
+    let referer = URL(string: "https://www.douyin.com/note/123")!
+    let image: [String: Any] = ["video": ["uri": "v2800-image-motion", "playAddr": [], "playAddrH265": []]]
+    let motion = try #require(ImageMotionExtractor.douyin(image, referer: referer))
+    let candidate = try #require(motion.candidates.first)
+    let query = URLComponents(url: candidate.url, resolvingAgainstBaseURL: false)?.queryItems
+    #expect(candidate.url.host == "www.iesdouyin.com")
+    #expect(query?.first { $0.name == "video_id" }?.value == "v2800-image-motion")
+    #expect(candidate.sourceField.contains("uri_fallback"))
+    let concrete: [String: Any] = ["video": ["uri": "v2800-image-motion", "playAddr": ["https://v3.douyinvod.com/existing.mp4"]]]
+    #expect(ImageMotionExtractor.douyin(concrete, referer: referer)?.candidates.first?.url.lastPathComponent == "existing.mp4")
+}
+
 @Test("normal WebKit router state uses the existing per-image fields without RSC assumptions")
 func webRouterMotionState() throws {
     let snapshot = try devicePageSnapshot(setup: #"window._ROUTER_DATA={aweme_detail:{aweme_id:'123',image_post_info:{images:[{uri:'still-resource',play_addr_h264:{url_list:['https://v3.douyinvod.com/router.mp4']}}]}}}; var document={querySelectorAll:k=>[]};"#)

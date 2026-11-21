@@ -9,7 +9,11 @@ enum ImageMotionExtractor {
         if video["download_addr"] == nil { video["download_addr"] = image["video_download_addr"] }
         let explicitlyLive = ProviderParsing.bool(image, keys: "is_live_photo", "isLivePhoto", "livePhoto") == true
             || ["live_photo_type", "livePhotoType", "clip_type"].contains { ProviderParsing.firstInt(image, keys: $0) != nil }
-        if video["play_addr"] == nil, video["playAddr"] == nil,
+        let hasPlayAddress = ["play_addr", "playAddr"].contains { key in
+            !ProviderParsing.mediaURLs(in: video[key]).isEmpty
+                || ProviderParsing.firstText(video[key], keys: "uri") != nil
+        }
+        if !hasPlayAddress,
            let id = ProviderParsing.firstText(video, keys: "uri")
                 ?? ProviderParsing.firstText(image, keys: "video_id")
                 ?? (explicitlyLive ? ProviderParsing.firstText(image, keys: "uri") : nil) {
