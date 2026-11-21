@@ -129,6 +129,6 @@ public struct DouyinProvider: MediaProvider {
         guard DouyinMotionEnrichment.shouldAttempt(result), let motionFallback,
               let id = result.metadata["contentID"] else { return nil }
         try Task.checkCancellation()
-        return try await motionFallback.fetch(workID: id, imageCount: result.images.count)
+        return try await motionFallback.fetch(workID: id, result: result)
     }
 }

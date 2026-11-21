@@ -74,7 +74,7 @@ private actor PhasePageTransport: HTTPTransport {
 
 private actor PhaseWebFallback: DouyinMotionFallback {
     private(set) var calls = 0
-    func fetch(workID: String, imageCount: Int) async throws -> DouyinMotionSnapshot {
+    func fetch(workID: String, result: MediaResult) async throws -> DouyinMotionSnapshot {
         calls += 1
         return .init(workID: workID, source: "rsc", slides: [.init(sourceIndex: 0, imageURLs: [], resourceID: "a", videoJSON: #"{"playAddr":{"urlList":["https://v3.douyinvod.com/a.mp4"]}}"#)])
     }

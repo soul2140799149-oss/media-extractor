@@ -19,6 +19,27 @@ func deviceTwoScriptGate() throws {
     #expect(snapshot.diagnostics?["pageKind"] == "JS_GATE")
     #expect(snapshot.diagnostics?["targetAwemeFound"] == "false")
     #expect(snapshot.slides.isEmpty)
+    #expect(DouyinMotionEnrichment.terminalReason(for: snapshot) == nil)
+    var restricted = snapshot
+    restricted.diagnostics?["pageKind"] = "ACCESS_RESTRICTED"
+    #expect(DouyinMotionEnrichment.terminalReason(for: restricted) == "ACCESS_RESTRICTED")
+}
+
+@Test("desktop playAddr src objects only count after the motion matches the correct still")
+func delayedMotionMustMatchStill() throws {
+    let snapshot = try devicePageSnapshot(setup: #"window.__INITIAL_STATE__={awemeId:'123',images:[{uri:'first-still',video:{playAddr:[{src:'https://v11-weba.douyinvod.com/first.mp4'}]}},{uri:'second-still',video:{playAddr:[{src:'https://v11-weba.douyinvod.com/second.mp4'}]}}]}; var document={querySelectorAll:k=>[]};"#)
+    let url = URL(string: "https://www.douyin.com/note/123")!
+    var partial = snapshot
+    partial.slides[1].resourceID = "wrong-still"
+    let gallery = MediaResult(platform: .douyin, sourceURL: url, resolvedURL: url, contentType: .image, title: "fixture",
+        images: [.init(index: 0, resourceID: "first-still"), .init(index: 1, resourceID: "second-still")], metadata: ["contentID": "123"])
+    let firstPoll = DouyinMotionEnrichment.merge(partial, into: gallery)
+    #expect(DouyinMotionEnrichment.usableMotionCount(firstPoll) == 1)
+    #expect(DouyinMotionEnrichment.shouldAttempt(firstPoll))
+    #expect(firstPoll.images[1].motion == nil)
+    let laterPoll = DouyinMotionEnrichment.merge(snapshot, into: gallery)
+    #expect(DouyinMotionEnrichment.usableMotionCount(laterPoll) == gallery.images.count)
+    #expect(laterPoll.images.map { $0.motionURL?.lastPathComponent } == ["first.mp4", "second.mp4"])
 }
 
 @Test("device static URI plus parent MP3 must never manufacture image-local Live motion")

@@ -18,7 +18,7 @@ public struct DouyinMotionSnapshot: Codable, Sendable {
 }
 
 public protocol DouyinMotionFallback: Sendable {
-    func fetch(workID: String, imageCount: Int) async throws -> DouyinMotionSnapshot
+    func fetch(workID: String, result: MediaResult) async throws -> DouyinMotionSnapshot
 }
 
 enum DouyinMotionEnrichment {
@@ -29,7 +29,18 @@ enum DouyinMotionEnrichment {
         let path = result.resolvedURL.path.lowercased()
         let isGallery = ["note", "slides", "gallery"].contains(where: path.contains)
         return result.images.contains { $0.isLiveCandidate && $0.motion == nil }
-            || (isGallery && result.images.allSatisfy { $0.motion == nil })
+            || (isGallery && result.images.contains { $0.motion == nil })
+    }
+
+    static func usableMotionCount(_ result: MediaResult) -> Int {
+        result.images.filter {
+            !VideoCandidatePolicy.saveable($0.motion?.candidates ?? [], platform: .douyin).isEmpty
+        }.count
+    }
+
+    static func terminalReason(for snapshot: DouyinMotionSnapshot) -> String? {
+        // A transient JS shell can become a normal note at the same URL.
+        snapshot.diagnostics?["pageKind"] == "ACCESS_RESTRICTED" ? "ACCESS_RESTRICTED" : nil
     }
 
     static func merge(_ snapshot: DouyinMotionSnapshot, into result: MediaResult) -> MediaResult {
