@@ -3,6 +3,11 @@ import Testing
 import ImageIO
 import UniformTypeIdentifiers
 @preconcurrency import AVFoundation
+#if os(macOS)
+import AppKit
+#else
+import UIKit
+#endif
 @preconcurrency import Photos
 import CoreVideo
 @testable import MediaExtractorKit
