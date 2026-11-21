@@ -84,6 +84,7 @@ struct XiaohongshuMapper {
     func imageAssets(from note: [String: Any], suspectedDiscovery: Bool, referer: URL) -> [ImageAsset] {
         let container = note["imageList"] as? [Any]
             ?? note["image_list"] as? [Any]
+            ?? note["images_list"] as? [Any]
             ?? note["images"] as? [Any]
             ?? []
         return container.enumerated().compactMap { index, image in
@@ -270,7 +271,8 @@ struct XiaohongshuMapper {
             resourceIdentityClass: selectedIdentity?.identityClass ?? .unknown,
             candidateVersion: String(Self.candidateSelectionVersion),
             motion: ImageMotionExtractor.xiaohongshu(image, referer: referer),
-            livePhotoHint: ProviderParsing.bool(image, keys: "livePhoto")
+            livePhotoHint: ProviderParsing.bool(image, keys: "livePhoto", "is_live_photo")
+                ?? ((image["live_photo"] is [String: Any] || image["livePhoto"] is [String: Any]) ? true : nil)
         )
     }
 

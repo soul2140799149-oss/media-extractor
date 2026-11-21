@@ -869,15 +869,17 @@ final class ExtractorViewModel: ObservableObject {
         activeOperation?.cancel()
         let generation = operationGate.begin()
         activeOperation = Task { @MainActor [weak self] in
-            guard let self, let result, result.images.indices.contains(selectedImageIndex) else { return }
+            guard let self, let original = result, original.images.indices.contains(selectedImageIndex) else { return }
+            let index = selectedImageIndex
             isLoading = true
             errorMessage = nil
             phaseText = "正在保存图片"
-            statusMessage = "正在保存第 \(selectedImageIndex + 1) 张图片"
-            setImageResolutionState(.resolving, at: selectedImageIndex)
+            statusMessage = "正在保存第 \(index + 1) 张图片"
+            setImageResolutionState(.resolving, at: index)
             do {
+                let result = try await imageResultForSaving(original, indices: [index])
                 let downloaded: DownloadedImage
-                let asset = result.images[selectedImageIndex]
+                let asset = result.images[index]
                 if let selectedDownloadedImage,
                    !ImageCandidatePolicy.saveable([selectedDownloadedImage.candidate], platform: result.platform).isEmpty {
                     downloaded = selectedDownloadedImage
@@ -900,15 +902,17 @@ final class ExtractorViewModel: ObservableObject {
                 )
                 guard operationGate.accepts(generation) else { return }
                 updateDebugImageCandidate(downloaded.candidate, asset: asset, purpose: "save", failures: [])
-                setImageResolutionState(.resolvedOriginal, at: selectedImageIndex)
+                setImageResolutionState(.resolvedOriginal, at: index)
                 phaseText = "保存完成"
                 statusMessage = saveOutcome == .liveSaveFailedButStillSaved
-                    ? "动态部分保存失败，原图已保存" : (saveOutcome == .liveSaved ? "实况照片已保存" : "图片已由 PhotoKit 确认保存")
-                showToast("图片 \(selectedImageIndex + 1) 已保存")
+                    ? "动态部分保存失败，已保存静态图"
+                    : (saveOutcome == .liveSaved ? "实况照片已保存，可在相册长按播放"
+                        : (asset.isLiveCandidate ? "未取得动态部分，已保存静态图" : "图片已由 PhotoKit 确认保存"))
+                showToast(statusMessage ?? "图片 \(index + 1) 已保存")
             } catch {
                 guard operationGate.accepts(generation) else { return }
                 errorMessage = "图片保存失败：" + userFacingMessage(for: error)
-                setImageResolutionState(.failed, at: selectedImageIndex)
+                setImageResolutionState(.failed, at: index)
                 phaseText = "保存失败"
                 statusMessage = "图片保存失败"
             }
@@ -923,14 +927,26 @@ final class ExtractorViewModel: ObservableObject {
         activeOperation?.cancel()
         let generation = operationGate.begin()
         activeOperation = Task { @MainActor [weak self] in
-            guard let self, let result else { return }
+            guard let self, let original = result else { return }
             isLoading = true
             errorMessage = nil
             phaseText = "正在批量保存"
+            let result: MediaResult
+            do {
+                result = try await imageResultForSaving(original, indices: Array(original.images.indices))
+            } catch {
+                guard operationGate.accepts(generation) else { return }
+                errorMessage = "保存失败：" + userFacingMessage(for: error)
+                phaseText = "保存失败"
+                isLoading = false
+                activeOperation = nil
+                return
+            }
             let batchSaveTimestamp = Date()
             var failures: [PhotoSaveFailure] = []
             var successes = 0
             var staticFallbacks = 0
+            var liveSuccesses = 0
             for (index, asset) in result.images.enumerated() {
                 if Task.isCancelled { break }
                 statusMessage = "正在保存第 \(index + 1) / \(result.images.count) 张"
@@ -954,7 +970,10 @@ final class ExtractorViewModel: ObservableObject {
                         image: downloaded, asset: asset, platform: result.platform,
                         creationDate: batchSaveTimestamp, requestID: result.debug.requestID
                     )
-                    if saveOutcome == .liveSaveFailedButStillSaved { staticFallbacks += 1 }
+                    if saveOutcome == .liveSaved { liveSuccesses += 1 }
+                    if saveOutcome == .liveSaveFailedButStillSaved || (saveOutcome == .stillSaved && asset.isLiveCandidate) {
+                        staticFallbacks += 1
+                    }
                     updateDebugImageCandidate(downloaded.candidate, asset: asset, purpose: "save", failures: [])
                     setImageResolutionState(.resolvedOriginal, at: index)
                     successes += 1
@@ -971,12 +990,29 @@ final class ExtractorViewModel: ObservableObject {
                 failureItems: failures
             )
             phaseText = summary.failureCount == 0 ? "保存完成" : "部分保存完成"
-            statusMessage = "批量保存完成：成功 \(summary.successCount)，失败 \(summary.failureCount)"
-            if staticFallbacks > 0 { statusMessage = (statusMessage ?? "") + "，\(staticFallbacks) 张已降级保存原图" }
+            statusMessage = "批量保存完成：实况 \(liveSuccesses)，静态图 \(successes - liveSuccesses)，失败 \(summary.failureCount)"
+            if staticFallbacks > 0 { statusMessage = (statusMessage ?? "") + "；\(staticFallbacks) 张动态部分不可用，已保存静态图" }
             showToast(statusMessage ?? "批量保存完成")
             isLoading = false
             activeOperation = nil
         }
+    }
+
+    /// Await the existing bounded lookup only when the requested images still lack motion.
+    /// Never let a save initiated for one gallery consume a different extraction's images.
+    private func imageResultForSaving(_ original: MediaResult, indices: [Int]) async throws -> MediaResult {
+        if indices.contains(where: { original.images.indices.contains($0) && original.images[$0].motion == nil }),
+           let lookup = motionLookupTask {
+            statusMessage = "正在完成实况检测，随后保存…"
+            await lookup.value
+        }
+        try Task.checkCancellation()
+        guard let current = result,
+              current.platform == original.platform,
+              current.sourceURL == original.sourceURL,
+              current.debug.requestID == original.debug.requestID,
+              current.images.map(\.id) == original.images.map(\.id) else { throw CancellationError() }
+        return current
     }
 
     func selectVideoVariant(_ index: Int) {

@@ -32,20 +32,25 @@ public actor LivePhotoImageSaver {
             let still = directory.appendingPathComponent("source-image")
             try image.data.write(to: still, options: .atomic)
             do {
-                let resolution = try await self.downloader.download(
-                    variants: candidates, platform: platform, requestID: requestID,
-                    maximumBytes: 200 * 1024 * 1024
-                )
-                let downloaded = resolution.value.fileURL
-                defer { try? FileManager.default.removeItem(at: downloaded) }
-                let motion = directory.appendingPathComponent("source-motion.mp4")
-                try FileManager.default.moveItem(at: downloaded, to: motion)
-                self.record("motionDownloadSuccess", asset: asset, platform: platform)
-                let pair = try await self.assembler.assemble(stillImageURL: still, motionVideoURL: motion)
+                let safe = VideoCandidatePolicy.saveable(candidates, platform: platform).filter {
+                    $0.url.pathExtension.lowercased() != "m3u8"
+                }
+                // Validate and assemble inside candidate resolution so an unplayable first
+                // mirror can fall through. PhotoKit is called only once, after a valid pair.
+                let resolution = try await MediaCandidateResolver().resolve(safe) { candidate, _ in
+                    let downloaded = try await self.downloader.download(
+                        variants: [candidate], platform: platform, requestID: requestID,
+                        maximumBytes: 200 * 1024 * 1024
+                    ).value.fileURL
+                    defer { try? FileManager.default.removeItem(at: downloaded) }
+                    return try await self.assembler.assemble(stillImageURL: still, motionVideoURL: downloaded)
+                }
+                let pair = resolution.value
                 defer { LivePhotoWorkspace.cleanup(pair.temporaryDirectory) }
+                self.record("motionDownloadSuccess", asset: asset, platform: platform)
                 self.record("imageMetadataSuccess", asset: asset, platform: platform,
                             note: Self.imageWriteSummary(source: still, output: pair.photoURL))
-                self.record("videoMetadataSuccess", asset: asset, platform: platform, note: "compressed_passthrough_audio_preserved")
+                self.record("videoMetadataSuccess", asset: asset, platform: platform, note: "compressed_passthrough_audio_optional")
                 try Task.checkCancellation()
                 try await self.library.saveLivePhoto(.init(pair: pair, creationDate: creationDate))
                 self.record("photoKitLiveSaveSuccess", asset: asset, platform: platform)

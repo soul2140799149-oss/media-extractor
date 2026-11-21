@@ -3,6 +3,7 @@ import Testing
 import ImageIO
 import UniformTypeIdentifiers
 @preconcurrency import AVFoundation
+@preconcurrency import Photos
 import CoreVideo
 @testable import MediaExtractorKit
 
@@ -175,18 +176,29 @@ func slidesProviderGating() async throws {
 
 private actor LiveTestLibrary: PhotoLibrarySaving {
     private(set) var dates: [Date] = []
+    private(set) var liveDates: [Date] = []
+    private(set) var liveAttempts = 0
+    let rejectsLive: Bool
+    init(rejectsLive: Bool = false) { self.rejectsLive = rejectsLive }
     func authorizationState() async -> PhotoAuthorizationState { .authorized }
     func requestAddOnlyAuthorization() async -> PhotoAuthorizationState { .authorized }
     func saveImage(_ image: DownloadedImage, index: Int, creationDate: Date) async throws { dates.append(creationDate) }
     func saveVideo(_ video: DownloadedVideo) async throws { throw LivePhotoError.photoLibrarySaveFailed }
+    func saveLivePhoto(_ request: LivePhotoSaveRequest) async throws {
+        liveAttempts += 1
+        if rejectsLive { throw LivePhotoError.photoLibrarySaveFailed }
+        #expect(request.resources.map(\.kind) == [.photo, .pairedVideo])
+        #expect(request.resources.allSatisfy { FileManager.default.fileExists(atPath: $0.fileURL.path) })
+        liveDates.append(request.creationDate)
+    }
 }
 
-@Test("phase gate saves only static until both platforms have device evidence")
+@Test("Live saving is enabled; an ordinary still does not request motion")
 func downloadFailureUsesStaticSaver() async throws {
     let transport = LiveTestTransport()
     let library = LiveTestLibrary()
     let service = LivePhotoImageSaver(downloader: VideoDownloader(client: HTTPClient(transport: transport)), library: library)
-    let asset = try #require(DouyinMapper().imageAssets(from: ["images": [dyImage("a", live: true)]], referer: liveReferer).first)
+    let asset = try #require(DouyinMapper().imageAssets(from: ["images": [dyImage("a")]], referer: liveReferer).first)
     let candidate = try #require(asset.candidates.first)
     let image = DownloadedImage(data: Data([1]), contentType: "image/jpeg", sourceURL: candidate.url, candidate: candidate)
     let date = Date(timeIntervalSince1970: 123)
@@ -194,7 +206,7 @@ func downloadFailureUsesStaticSaver() async throws {
     #expect(outcome == .stillSaved)
     #expect(await library.dates == [date])
     #expect((await transport.paths).isEmpty)
-    #expect(!LivePhotoRollout.allowsAssembly)
+    #expect(LivePhotoRollout.allowsAssembly)
 }
 
 @Test("cancelled Live operation does not fall back to an unexpected Photos save")
@@ -221,6 +233,10 @@ private func makeStill(in directory: URL) throws -> URL {
 }
 
 func makeAudibleMovie(in directory: URL) async throws -> URL {
+    try await makeMotionMovie(in: directory, audible: true)
+}
+
+func makeMotionMovie(in directory: URL, audible: Bool) async throws -> URL {
     let videoURL = directory.appendingPathComponent("video.mov")
     let writer = try AVAssetWriter(outputURL: videoURL, fileType: .mov)
     let input = AVAssetWriterInput(mediaType: .video, outputSettings: [AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: 32, AVVideoHeightKey: 32])
@@ -245,6 +261,7 @@ func makeAudibleMovie(in directory: URL) async throws -> URL {
     input.markAsFinished()
     await writer.finishWriting()
     #expect(writer.status == .completed)
+    if !audible { return videoURL }
     // A synthetic audible PCM WAV avoids downloaded/copyrighted fixtures and external test dependencies.
     var wave = Data()
     func text(_ string: String) { wave.append(contentsOf: string.utf8) }
@@ -296,4 +313,126 @@ func metadataRoundTrip() async throws {
     let group = try #require(adaptor.nextTimedMetadataGroup())
     #expect(group.items.contains { $0.key as? String == LivePhotoVideoMetadataWriter.stillKey })
     #expect(group.timeRange.start == .zero)
+}
+
+@Test("XHS alternate image-local encodings preserve order and never borrow a note video")
+func xhsMotionEncodingFallbacks() throws {
+    let image: [String: Any] = ["livePhoto": true, "stream": [
+        "h264": [["masterUrl": "https://sns-video-bd.xhscdn.com/silent.mp4", "audioChannels": 0]],
+        "h265": [["master_url": "http://sns-video-bd.xhscdn.com/hevc.mp4", "backup_urls": ["https://sns-bak-v1.xhscdn.com/hevc.mp4"]]],
+    ]]
+    let candidates = try #require(ImageMotionExtractor.xiaohongshu(image, referer: liveReferer)).candidates
+    #expect(candidates.map(\.url.lastPathComponent) == ["silent.mp4", "hevc.mp4", "hevc.mp4"])
+    #expect(candidates.allSatisfy { $0.url.scheme == "https" })
+    #expect(candidates[0].sourceField == "image.stream.h264[0].masterUrl")
+    let native: [String: Any] = ["live_photo": ["media": ["stream": image["stream"]!]]]
+    #expect(ImageMotionExtractor.xiaohongshu(native, referer: liveReferer)?.candidates.count == 3)
+    #expect(ImageMotionExtractor.xiaohongshu(["video": ["media": ["stream": image["stream"]!]]], referer: liveReferer) == nil)
+    #expect(ImageMotionExtractor.xiaohongshu(["livePhoto": false, "stream": image["stream"]!], referer: liveReferer) == nil)
+}
+
+private actor LiveMediaTransport: HTTPTransport {
+    let movie: Data
+    let corruptFirst: Bool
+    private(set) var paths: [String] = []
+    private(set) var files: [URL] = []
+    init(movie: Data, corruptFirst: Bool = false) { self.movie = movie; self.corruptFirst = corruptFirst }
+    func data(for request: URLRequest, maximumBytes: Int) async throws -> (Data, HTTPURLResponse) { throw NetworkError.invalidResponse }
+    func download(for request: URLRequest, maximumBytes: Int, progress: @escaping @Sendable (Int64, Int64?) -> Void) async throws -> (URL, HTTPURLResponse) {
+        paths.append(request.url!.path)
+        let bytes = corruptFirst && paths.count == 1
+            ? Data([0, 0, 0, 24]) + Data("ftypisom".utf8) + Data(repeating: 0, count: 1024)
+            : movie
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mov")
+        try bytes.write(to: file)
+        files.append(file)
+        return (file, HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil,
+            headerFields: ["Content-Type": "video/quicktime", "Content-Length": String(bytes.count)])!)
+    }
+}
+
+@Test("both providers save silent motion as a paired Live Photo, including a corrupt first mirror", arguments: [Platform.douyin, .xiaohongshu])
+func silentMotionSavesForBothPlatforms(platform: Platform) async throws {
+    let directory = try LivePhotoWorkspace.create()
+    defer { LivePhotoWorkspace.cleanup(directory) }
+    let still = try makeStill(in: directory)
+    let movie = try await makeMotionMovie(in: directory, audible: false)
+    let info = try await MotionAssetInspector().inspect(movie)
+    #expect(info.videoTrackCount == 1 && info.audioTrackCount == 0 && info.duration > 0)
+    let host = platform == .douyin ? "v3.douyinvod.com" : "sns-video-bd.xhscdn.com"
+    let urls = ["https://\(host)/broken.mp4", "https://\(host)/live.mp4"]
+    let asset: ImageAsset
+    if platform == .douyin {
+        var image = dyImage("live")
+        image["video"] = ["play_addr": ["url_list": urls]]
+        asset = try #require(DouyinMapper().imageAssets(from: ["images": [image]], referer: liveReferer).first)
+    } else {
+        let image: [String: Any] = ["urlDefault": "https://sns-webpic-qc.xhscdn.com/notes_pre_post/test!webp",
+            "livePhoto": true, "stream": ["h264": [["masterUrl": urls[0], "backupUrls": [urls[1]], "audioChannels": 0]]]]
+        asset = try #require(XiaohongshuMapper().imageAssets(from: ["imageList": [image]], suspectedDiscovery: false, referer: liveReferer).first)
+    }
+    let transport = LiveMediaTransport(movie: try Data(contentsOf: movie), corruptFirst: true)
+    let library = LiveTestLibrary()
+    let saver = LivePhotoImageSaver(downloader: VideoDownloader(client: HTTPClient(transport: transport)), library: library)
+    let candidate = try #require(asset.candidates.first)
+    let image = DownloadedImage(data: try Data(contentsOf: still), contentType: "image/jpeg", sourceURL: candidate.url, candidate: candidate)
+    let date = Date(timeIntervalSince1970: 456)
+    let outcome = try await saver.save(image: image, asset: asset, platform: platform, creationDate: date, requestID: nil)
+    #expect(outcome == .liveSaved)
+    #expect(await library.liveDates == [date])
+    #expect(await library.dates.isEmpty)
+    #expect(await transport.paths.count == 2)
+    #expect(await transport.files.allSatisfy { !FileManager.default.fileExists(atPath: $0.path) })
+
+    // A PhotoKit failure is a single Live attempt followed by one static save,
+    // not a retry that could create duplicate assets after an ambiguous commit.
+    let rejectingLibrary = LiveTestLibrary(rejectsLive: true)
+    let fallbackTransport = LiveMediaTransport(movie: try Data(contentsOf: movie))
+    let fallbackSaver = LivePhotoImageSaver(downloader: VideoDownloader(client: HTTPClient(transport: fallbackTransport)), library: rejectingLibrary)
+    let fallback = try await fallbackSaver.save(image: image, asset: asset, platform: platform, creationDate: date, requestID: nil)
+    #expect(fallback == .liveSaveFailedButStillSaved)
+    #expect(await rejectingLibrary.liveAttempts == 1)
+    #expect(await rejectingLibrary.dates == [date])
+    #expect(await fallbackTransport.paths.count == 1)
+}
+
+private final class LiveValidationCompletion: @unchecked Sendable {
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<Void, Error>?
+    init(_ continuation: CheckedContinuation<Void, Error>) { self.continuation = continuation }
+    @discardableResult func finish(_ result: Result<Void, Error>) -> Bool {
+        lock.lock()
+        let pending = continuation
+        continuation = nil
+        lock.unlock()
+        pending?.resume(with: result)
+        return pending != nil
+    }
+}
+
+@Test("Apple Photos recognizes an assembled Live Photo with no audio track")
+func appleRecognizesSilentLivePhoto() async throws {
+    let directory = try LivePhotoWorkspace.create()
+    defer { LivePhotoWorkspace.cleanup(directory) }
+    let still = try makeStill(in: directory)
+    let movie = try await makeMotionMovie(in: directory, audible: false)
+    let pair = try await LivePhotoAssembler().assemble(stillImageURL: still, motionVideoURL: movie)
+    defer { LivePhotoWorkspace.cleanup(pair.temporaryDirectory) }
+    let output = try await MotionAssetInspector().inspect(pair.pairedVideoURL)
+    #expect(output.videoTrackCount == 1 && output.audioTrackCount == 0 && output.duration > 0)
+    try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+        let completion = LiveValidationCompletion(continuation)
+        let requestID = PHLivePhoto.request(withResourceFileURLs: [pair.photoURL, pair.pairedVideoURL],
+            placeholderImage: nil, targetSize: .zero, contentMode: .aspectFit) { photo, info in
+            if info[PHLivePhotoInfoIsDegradedKey] as? Bool == true { return }
+            if let error = info[PHLivePhotoInfoErrorKey] as? Error { completion.finish(.failure(error)) }
+            else if let photo, photo.size.width > 0, photo.size.height > 0 { completion.finish(.success(())) }
+            else { completion.finish(.failure(LivePhotoError.pairedPhotoValidationFailed)) }
+        }
+        DispatchQueue.global().asyncAfter(deadline: .now() + 15) {
+            if completion.finish(.failure(LivePhotoError.pairedPhotoValidationFailed)) {
+                PHLivePhoto.cancelRequest(withRequestID: requestID)
+            }
+        }
+    }
 }

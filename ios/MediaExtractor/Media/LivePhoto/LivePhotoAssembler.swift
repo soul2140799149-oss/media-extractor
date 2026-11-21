@@ -14,6 +14,9 @@ public actor LivePhotoAssembler: LivePhotoAssembling {
         try Task.checkCancellation()
         guard FileManager.default.fileExists(atPath: stillImageURL.path) else { throw LivePhotoError.missingStillImage }
         guard FileManager.default.fileExists(atPath: motionVideoURL.path) else { throw LivePhotoError.missingMotionVideo }
+        // A file signature or an audio track is not proof of playable image motion.
+        // Silent videos pass; audio-only, corrupt and zero-duration files do not.
+        _ = try await MotionAssetInspector().inspect(motionVideoURL)
         let directory = try LivePhotoWorkspace.create()
         do {
             let identifier = UUID().uuidString

@@ -1,4 +1,4 @@
-/// Phase 2 device evidence from BOTH platforms is required before enabling phases 3/4.
+/// Both providers save matched, playable image motion as a Live Photo. Audio is optional.
 public enum LivePhotoRollout {
-    public static var allowsAssembly: Bool { false }
+    public static var allowsAssembly: Bool { true }
 }

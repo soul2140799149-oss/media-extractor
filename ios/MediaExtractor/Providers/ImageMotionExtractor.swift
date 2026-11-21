@@ -63,24 +63,35 @@ enum ImageMotionExtractor {
     }
 
     static func xiaohongshu(_ image: [String: Any], referer: URL) -> ImageMotionResource? {
-        guard ProviderParsing.bool(image, keys: "livePhoto") == true,
-              let stream = image["stream"] as? [String: Any],
-              let entries = stream["h264"] as? [[String: Any]] else { return nil }
+        let live = image["live_photo"] as? [String: Any] ?? image["livePhoto"] as? [String: Any]
+        guard ProviderParsing.bool(image, keys: "livePhoto", "is_live_photo") == true || live != nil else { return nil }
+        let media = live?["media"] as? [String: Any]
+        let streams: [(String, [String: Any])] = [
+            ("image.stream", image["stream"] as? [String: Any]),
+            ("image.live_photo.media.stream", media?["stream"] as? [String: Any]),
+        ].compactMap { path, value in value.map { (path, $0) } }
         let headers = HTTPClient.defaultHeaders(referer: URL(string: "https://www.xiaohongshu.com/")!, purpose: .video)
         var candidates: [VideoVariant] = []
-        for (index, entry) in entries.enumerated() {
-            for field in ["masterUrl", "backupUrls", "backupUrl", "url"] {
-                for (mirror, url) in ProviderParsing.mediaURLs(in: entry[field], forceHTTPS: true).enumerated() {
-                    guard !XiaohongshuMapper().hasExplicitWatermarkMarker(url), url.pathExtension.lowercased() != "m3u8" else { continue }
-                    candidates.append(VideoVariant(
-                        id: "motion-h264-\(index)-\(field)-\(mirror)", url: url, priority: candidates.count,
-                        headers: headers, sourceField: "image.stream.h264[\(index)].\(field)",
-                        progressive: true, sourceTrust: .originalProbable, platform: .xiaohongshu
-                    ))
+        for (path, stream) in streams {
+            // Keep the verified web H.264 order; other image-local encodings are fallbacks.
+            // An absent audio track never excludes an otherwise valid motion resource.
+            for codec in ["h264", "h265", "av1", "h266"] {
+                for (index, entry) in (stream[codec] as? [[String: Any]] ?? []).enumerated() {
+                    for field in ["masterUrl", "master_url", "backupUrls", "backup_urls", "backupUrl", "backup_url", "url"] {
+                        for (mirror, url) in ProviderParsing.mediaURLs(in: entry[field], forceHTTPS: true).enumerated() {
+                            guard !XiaohongshuMapper().hasExplicitWatermarkMarker(url), url.pathExtension.lowercased() != "m3u8" else { continue }
+                            candidates.append(VideoVariant(
+                                id: "motion-\(codec)-\(candidates.count)", url: url, priority: candidates.count,
+                                headers: headers, sourceField: "\(path).\(codec)[\(index)].\(field)",
+                                progressive: true, sourceTrust: .originalProbable, platform: .xiaohongshu,
+                                mirrorIndex: mirror
+                            ))
+                        }
+                    }
                 }
             }
         }
-        return resource(candidates, evidence: "livePhoto_true_image_stream_h264")
+        return resource(candidates, evidence: "image_local_live_photo_stream")
     }
 
     private static func resource(_ candidates: [VideoVariant], evidence: String) -> ImageMotionResource? {

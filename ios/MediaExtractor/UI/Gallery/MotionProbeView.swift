@@ -71,7 +71,7 @@ private final class MotionProbeModel: ObservableObject {
         }
     }
 
-    func confirmVisualAndAudio() { record("USER_CONFIRMED_PICTURE_AND_AUDIO"); status = "MOTION PLAYABLE — 已人工确认画面/声音" }
+    func confirmVisualMotion() { record("USER_CONFIRMED_MATCHED_MOTION"); status = "MOTION PLAYABLE — 已人工确认对应画面能动" }
 
     private func updateDiagnostic(_ report: MotionProbeDiagnostic) {
         guard !closed else { return }
@@ -107,9 +107,9 @@ struct MotionProbeView: View {
                 Text(model.status).font(.headline)
                 Text(model.detail).font(.caption.monospaced()).textSelection(.enabled)
                 if let player = model.player { VideoPlayer(player: player).frame(minHeight: 280) }
-                Text("仅验证动轨，不合成 LIVE、不写入 Photos。请确认播放的是当前图片对应的动态内容；有声素材应能听见声音。")
+                Text("这里仅验证动轨。请确认播放的是当前图片对应的动态内容；声音不是通过条件。关闭后可用保存按钮生成实况照片。")
                     .font(.footnote)
-                Button("已确认画面对应，声音符合原素材") { model.confirmVisualAndAudio() }
+                Button("已确认画面对应且能动") { model.confirmVisualMotion() }
                     .disabled(!model.status.hasPrefix("MOTION PLAYABLE"))
             }
             .padding()

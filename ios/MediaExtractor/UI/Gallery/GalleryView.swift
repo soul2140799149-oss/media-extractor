@@ -56,7 +56,7 @@ struct GalleryView: View {
 
                 if result.images.indices.contains(model.selectedImageIndex),
                    result.images[model.selectedImageIndex].motionURL != nil {
-                    Label("LIVE", systemImage: "livephoto")
+                    Label("实况动轨已找到 · 保存为 LIVE", systemImage: "livephoto")
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(AppTheme.brandGreen)
                     #if DEBUG
@@ -76,7 +76,7 @@ struct GalleryView: View {
                     Button("复制链接") { model.copyCurrentImageURL() }
                         .buttonStyle(AppButtonStyle(variant: .secondary))
                         .accessibilityLabel("复制当前图片链接")
-                    Button("保存图 \(model.selectedImageIndex + 1)") { model.saveCurrentImage() }
+                    Button(currentHasMotion ? "保存实况 \(model.selectedImageIndex + 1)" : "保存图 \(model.selectedImageIndex + 1)") { model.saveCurrentImage() }
                         .buttonStyle(AppButtonStyle(variant: .primary))
                         .accessibilityLabel("保存当前图片")
                     Button("保存全部") { model.saveAllImages() }
@@ -96,6 +96,11 @@ struct GalleryView: View {
                 await model.loadSelectedPreview()
             }
         }
+    }
+
+    private var currentHasMotion: Bool {
+        guard let images = model.result?.images, images.indices.contains(model.selectedImageIndex) else { return false }
+        return images[model.selectedImageIndex].motionURL != nil
     }
 
     private var preview: some View {
