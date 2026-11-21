@@ -426,13 +426,27 @@ func appleRecognizesSilentLivePhoto() async throws {
     defer { LivePhotoWorkspace.cleanup(pair.temporaryDirectory) }
     let output = try await MotionAssetInspector().inspect(pair.pairedVideoURL)
     #expect(output.videoTrackCount == 1 && output.audioTrackCount == 0 && output.duration > 0)
+    // Decode the paired MOV, not just its headers, to prove it retains the full motion.
+    let pairedAsset = AVURLAsset(url: pair.pairedVideoURL)
+    let pairedTrack = try #require(try await pairedAsset.loadTracks(withMediaType: .video).first)
+    let reader = try AVAssetReader(asset: pairedAsset)
+    let decoded = AVAssetReaderTrackOutput(track: pairedTrack,
+        outputSettings: [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA])
+    reader.add(decoded)
+    #expect(reader.startReading())
+    var frameCount = 0
+    while decoded.copyNextSampleBuffer() != nil { frameCount += 1 }
+    #expect(reader.status == .completed)
+    #expect(frameCount == 90)
     try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
         let completion = LiveValidationCompletion(continuation)
         let requestID = PHLivePhoto.request(withResourceFileURLs: [pair.photoURL, pair.pairedVideoURL],
             placeholderImage: nil, targetSize: .zero, contentMode: .aspectFit) { photo, info in
             if info[PHLivePhotoInfoIsDegradedKey] as? Bool == true { return }
             if let error = info[PHLivePhotoInfoErrorKey] as? Error { completion.finish(.failure(error)) }
-            else if let photo, photo.size.width > 0, photo.size.height > 0 { completion.finish(.success(())) }
+            // Headless macOS runners return a recognized PHLivePhoto with size zero.
+            // Its MOV is decoded above; view rendering remains an iPhone device check.
+            else if photo != nil { completion.finish(.success(())) }
             else { completion.finish(.failure(MediaError.mediaValidation("PHLivePhoto resource validation: photo=\(photo != nil), size=\(String(describing: photo?.size)), info=\(info)"))) }
         }
         DispatchQueue.global().asyncAfter(deadline: .now() + 15) {
