@@ -12,6 +12,7 @@ struct SettingsView: View {
             List {
                 Section("应用") {
                     LabeledContent("版本", value: "v\(appVersion)")
+                    LabeledContent("构建号", value: Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "—")
                     LabeledContent("支持平台", value: "抖音、小红书")
                     LabeledContent("运行方式", value: "iPhone 本机")
                 }

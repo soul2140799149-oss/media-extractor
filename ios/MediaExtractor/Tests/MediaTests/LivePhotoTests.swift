@@ -421,16 +421,27 @@ func pairedVideoPreservesSourceTimeline(frames: Int) async throws {
     let expected = Double(frames) / 30
     #expect(abs(try await input.load(.duration).seconds - expected) < 0.002)
     #expect(abs(try await output.load(.duration).seconds - expected) < 0.002)
-    let track = try #require(try await output.loadTracks(withMediaType: .video).first)
-    let reader = try AVAssetReader(asset: output)
-    let samples = AVAssetReaderTrackOutput(track: track, outputSettings: nil)
-    reader.add(samples)
-    #expect(reader.startReading())
-    var stamps: [Double] = []
-    while let sample = samples.copyNextSampleBuffer() { stamps.append(sample.presentationTimeStamp.seconds) }
-    #expect(reader.status == .completed)
-    #expect(stamps.count == frames)
-    let last = try #require(stamps.max())
+    // Compressed reads may include timing/decoder-preroll samples that are not display frames.
+    func decodedFrameTimes(_ asset: AVURLAsset) async throws -> [Double] {
+        let track = try #require(try await asset.loadTracks(withMediaType: .video).first)
+        let reader = try AVAssetReader(asset: asset)
+        let samples = AVAssetReaderTrackOutput(track: track,
+            outputSettings: [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA])
+        reader.add(samples)
+        try #require(reader.startReading())
+        var times: [Double] = []
+        while let sample = samples.copyNextSampleBuffer() {
+            if CMSampleBufferGetImageBuffer(sample) != nil { times.append(sample.presentationTimeStamp.seconds) }
+        }
+        #expect(reader.status == .completed)
+        return times.sorted()
+    }
+    let originalFrames = try await decodedFrameTimes(input)
+    let savedFrames = try await decodedFrameTimes(output)
+    #expect(originalFrames.count == frames)
+    #expect(savedFrames.count == frames)
+    #expect(zip(originalFrames, savedFrames).allSatisfy { abs($0.0 - $0.1) < 0.002 })
+    let last = try #require(savedFrames.last)
     #expect(abs(last - Double(frames - 1) / 30) < 0.002)
 }
 
