@@ -95,6 +95,7 @@ public actor PhotoLibrarySaver: PhotoLibrarySaving {
     }
 
     private func performChanges(_ changes: @escaping @Sendable () -> Void) async throws {
+        try Task.checkCancellation()
         try await withCheckedThrowingContinuation { continuation in
             PHPhotoLibrary.shared().performChanges(changes) { success, error in
                 if success {

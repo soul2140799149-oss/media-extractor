@@ -5,6 +5,36 @@ import Foundation
 import UIKit
 
 @MainActor
+private final class ImageWorkBackgroundLease {
+    private var identifier: UIBackgroundTaskIdentifier = .invalid
+    private let name: String
+    private let onExpiration: @MainActor @Sendable () -> Void
+    var isActive: Bool { identifier != .invalid }
+
+    init(name: String, onExpiration: @escaping @MainActor @Sendable () -> Void) {
+        self.name = name
+        self.onExpiration = onExpiration
+        renewIfNeeded()
+    }
+
+    func renewIfNeeded() {
+        guard !isActive else { return }
+        identifier = UIApplication.shared.beginBackgroundTask(withName: name) { [weak self] in
+            guard let self, self.isActive else { return }
+            self.end()
+            self.onExpiration()
+        }
+    }
+
+    func end() {
+        guard isActive else { return }
+        let ending = identifier
+        identifier = .invalid
+        UIApplication.shared.endBackgroundTask(ending)
+    }
+}
+
+@MainActor
 final class ExtractorViewModel: ObservableObject {
     @Published var sourceText = ""
     @Published private(set) var detectedPlatform: Platform?
@@ -52,6 +82,9 @@ final class ExtractorViewModel: ObservableObject {
     private var extractionTail: Task<Void, Never>?
     private var motionLookupTask: Task<Void, Never>?
     private var motionLookupTail: Task<Void, Never>?
+    private var motionBackgroundLease: ImageWorkBackgroundLease?
+    private var imageSaveBackgroundLease: ImageWorkBackgroundLease?
+    private var imageSaveForegroundWaiter: (generation: UUID, continuation: CheckedContinuation<Void, Never>)?
     private var motionLookupGate = TaskGenerationGate()
     private var motionLookupInput: String?
     private var displayedResultInput: String?
@@ -148,11 +181,15 @@ final class ExtractorViewModel: ObservableObject {
         sceneIsActive = isActive
         scenePhaseName = phaseName
         if isActive {
+            imageSaveBackgroundLease?.renewIfNeeded()
+            resumeImageSaveWaiter()
             if appActiveSince == nil { appActiveSince = Date() }
             scheduleClipboardInspection(autoEnabled: autoEnabled, isEditorFocused: isEditorFocused)
         } else {
             appActiveSince = nil
-            cancelMotionLookup(keepSelection: true)
+            if motionLookupTask != nil, motionBackgroundLease?.isActive != true {
+                pauseMotionLookupUntilForeground()
+            }
             clipboardReadinessTask?.cancel()
             clipboardReadinessTask = nil
             if let context = extractionContext {
@@ -610,12 +647,19 @@ final class ExtractorViewModel: ObservableObject {
         motionLookupTask?.cancel()
         motionLookupTask = nil
         motionLookupGate.invalidate()
+        motionBackgroundLease?.end()
+        motionBackgroundLease = nil
         isDetectingMotion = false
         if !keepSelection {
             isLiveMotionEnabled = false
             motionDetectionMessage = nil
             motionLookupInput = nil
         }
+    }
+
+    private func pauseMotionLookupUntilForeground() {
+        cancelMotionLookup(keepSelection: true)
+        motionDetectionMessage = "iOS 已暂停后台检测，回到前台后会继续。"
     }
 
     func toggleLiveMotionDetection() {
@@ -642,15 +686,25 @@ final class ExtractorViewModel: ObservableObject {
         let previous = motionLookupTail
         isDetectingMotion = true
         motionDetectionMessage = "正在检测实况…"
+        let background = ImageWorkBackgroundLease(name: "Detect Live Photo Motion") { [weak self] in
+            guard let self, motionLookupGate.accepts(generation), !sceneIsActive else { return }
+            pauseMotionLookupUntilForeground()
+        }
+        motionBackgroundLease = background
         let task = Task { @MainActor [weak self] in
+            defer { background.end() }
             guard let self else { return }
             defer {
-                if motionLookupGate.accepts(generation) { isDetectingMotion = false; motionLookupTask = nil }
+                if motionLookupGate.accepts(generation) {
+                    isDetectingMotion = false
+                    motionLookupTask = nil
+                    motionBackgroundLease = nil
+                }
             }
             // A stop/start or background round must not overlap an older WebKit attempt.
             await previous?.value
             func belongsToCurrentGallery() -> Bool {
-                !Task.isCancelled && motionLookupGate.accepts(generation) && sceneIsActive
+                !Task.isCancelled && motionLookupGate.accepts(generation) && (sceneIsActive || background.isActive)
                     && isLiveMotionEnabled && sourceText == input
                     && result?.debug.requestID == original.debug.requestID
                     && result?.images.map(\.id) == original.images.map(\.id)
@@ -918,19 +972,23 @@ final class ExtractorViewModel: ObservableObject {
     }
 
     func saveCurrentImage() {
-        guard !isLoading, !isDetectingMotion else { return }
+        guard !isLoading, !isDetectingMotion, let gallery = result, gallery.images.indices.contains(selectedImageIndex) else { return }
+        let index = selectedImageIndex
         let allowLivePhoto = isLiveMotionEnabled
         activeOperation?.cancel()
         let generation = operationGate.begin()
+        let background = beginImageSaveBackground(generation: generation)
         activeOperation = Task { @MainActor [weak self] in
-            guard let self, let result, result.images.indices.contains(selectedImageIndex) else { return }
-            let index = selectedImageIndex
+            defer { background.end() }
+            guard let self, operationGate.accepts(generation), !Task.isCancelled else { return }
+            let result = gallery
             isLoading = true
             errorMessage = nil
             phaseText = "正在保存图片"
             statusMessage = "正在保存第 \(index + 1) 张图片"
             setImageResolutionState(.resolving, at: index)
             do {
+                try await waitForImageSaveRuntime(background, generation: generation)
                 let downloaded: DownloadedImage
                 let asset = result.images[index]
                 if let selectedDownloadedImage,
@@ -949,6 +1007,7 @@ final class ExtractorViewModel: ObservableObject {
                     downloaded = resolution.value
                     await imageResolutionCache.insert(downloaded, for: asset)
                 }
+                try await waitForImageSaveRuntime(background, generation: generation)
                 let saveOutcome = try await environment.liveImageSaver.save(
                     image: downloaded, asset: asset, platform: result.platform,
                     creationDate: Date(), requestID: result.debug.requestID, allowLivePhoto: allowLivePhoto
@@ -972,17 +1031,21 @@ final class ExtractorViewModel: ObservableObject {
             if operationGate.accepts(generation) {
                 isLoading = false
                 activeOperation = nil
+                imageSaveBackgroundLease = nil
             }
         }
     }
 
     func saveAllImages() {
-        guard !isLoading, !isDetectingMotion else { return }
+        guard !isLoading, !isDetectingMotion, let gallery = result, !gallery.images.isEmpty else { return }
         let allowLivePhoto = isLiveMotionEnabled
         activeOperation?.cancel()
         let generation = operationGate.begin()
+        let background = beginImageSaveBackground(generation: generation)
         activeOperation = Task { @MainActor [weak self] in
-            guard let self, let result else { return }
+            defer { background.end() }
+            guard let self, operationGate.accepts(generation), !Task.isCancelled else { return }
+            let result = gallery
             isLoading = true
             errorMessage = nil
             phaseText = "正在批量保存"
@@ -996,6 +1059,7 @@ final class ExtractorViewModel: ObservableObject {
                 statusMessage = "正在保存第 \(index + 1) / \(result.images.count) 张"
                 setImageResolutionState(.resolving, at: index)
                 do {
+                    try await waitForImageSaveRuntime(background, generation: generation)
                     let downloaded: DownloadedImage
                     if let cached = await imageResolutionCache.value(for: asset),
                        !ImageCandidatePolicy.saveable([cached.candidate], platform: result.platform).isEmpty {
@@ -1010,10 +1074,12 @@ final class ExtractorViewModel: ObservableObject {
                         downloaded = resolution.value
                         await imageResolutionCache.insert(downloaded, for: asset)
                     }
+                    try await waitForImageSaveRuntime(background, generation: generation)
                     let saveOutcome = try await environment.liveImageSaver.save(
                         image: downloaded, asset: asset, platform: result.platform,
                         creationDate: batchSaveTimestamp, requestID: result.debug.requestID, allowLivePhoto: allowLivePhoto
                     )
+                    guard operationGate.accepts(generation) else { return }
                     if saveOutcome == .liveSaved { liveSuccesses += 1 }
                     if saveOutcome == .liveSaveFailedButStillSaved || (allowLivePhoto && saveOutcome == .stillSaved && asset.isLiveCandidate) {
                         staticFallbacks += 1
@@ -1022,6 +1088,11 @@ final class ExtractorViewModel: ObservableObject {
                     setImageResolutionState(.resolvedOriginal, at: index)
                     successes += 1
                 } catch {
+                    guard operationGate.accepts(generation) else { return }
+                    if Task.isCancelled {
+                        setImageResolutionState(.unresolved, at: index)
+                        break
+                    }
                     setImageResolutionState(.failed, at: index)
                     failures.append(.init(index: index, identifier: asset.id, message: userFacingMessage(for: error)))
                 }
@@ -1039,7 +1110,46 @@ final class ExtractorViewModel: ObservableObject {
             showToast(statusMessage ?? "批量保存完成")
             isLoading = false
             activeOperation = nil
+            imageSaveBackgroundLease = nil
         }
+    }
+
+    private func beginImageSaveBackground(generation: UUID) -> ImageWorkBackgroundLease {
+        imageSaveBackgroundLease?.end()
+        let lease = ImageWorkBackgroundLease(name: "Save Gallery to Photos") { [weak self] in
+            guard let self, operationGate.accepts(generation), !sceneIsActive else { return }
+            // Do not cancel an in-flight Photos transaction or repeat a committed image.
+            // Keep this exact save loop and its cursor for when the process resumes.
+            statusMessage = "iOS 暂停后台执行后，回到前台会继续保存剩余图片。"
+        }
+        imageSaveBackgroundLease = lease
+        return lease
+    }
+
+    private func waitForImageSaveRuntime(_ background: ImageWorkBackgroundLease, generation: UUID) async throws {
+        try Task.checkCancellation()
+        guard operationGate.accepts(generation) else { throw CancellationError() }
+        if !sceneIsActive, !background.isActive {
+            await withTaskCancellationHandler {
+                await withCheckedContinuation { continuation in
+                    if Task.isCancelled || !operationGate.accepts(generation) || sceneIsActive {
+                        continuation.resume()
+                    } else {
+                        imageSaveForegroundWaiter = (generation, continuation)
+                    }
+                }
+            } onCancel: {
+                Task { @MainActor [weak self] in self?.resumeImageSaveWaiter(generation: generation) }
+            }
+        }
+        try Task.checkCancellation()
+        guard operationGate.accepts(generation) else { throw CancellationError() }
+    }
+
+    private func resumeImageSaveWaiter(generation: UUID? = nil) {
+        guard let waiter = imageSaveForegroundWaiter, generation == nil || generation == waiter.generation else { return }
+        imageSaveForegroundWaiter = nil
+        waiter.continuation.resume()
     }
 
     func selectVideoVariant(_ index: Int) {
