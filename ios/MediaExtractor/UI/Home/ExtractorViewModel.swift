@@ -703,7 +703,7 @@ final class ExtractorViewModel: ObservableObject {
             }
             // A stop/start or background round must not overlap an older WebKit attempt.
             await previous?.value
-            func belongsToCurrentGallery() -> Bool {
+            @MainActor func belongsToCurrentGallery() -> Bool {
                 !Task.isCancelled && motionLookupGate.accepts(generation) && (sceneIsActive || background.isActive)
                     && isLiveMotionEnabled && sourceText == input
                     && result?.debug.requestID == original.debug.requestID
