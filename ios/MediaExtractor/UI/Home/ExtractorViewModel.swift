@@ -13,6 +13,8 @@ final class ExtractorViewModel: ObservableObject {
     @Published private(set) var isWaitingForInternalRetry = false
     @Published private(set) var automaticExtractionState: AutomaticExtractionState = .idle
     @Published private(set) var isDetectingMotion = false
+    @Published private(set) var isLiveMotionEnabled = false
+    @Published private(set) var motionDetectionMessage: String?
     @Published private(set) var errorMessage: String?
     @Published private(set) var statusMessage: String?
     @Published private(set) var phaseText = "等待输入"
@@ -49,6 +51,7 @@ final class ExtractorViewModel: ObservableObject {
     private var suspendedExtraction: ExtractionRetryContext?
     private var extractionTail: Task<Void, Never>?
     private var motionLookupTask: Task<Void, Never>?
+    private var motionLookupTail: Task<Void, Never>?
     private var motionLookupGate = TaskGenerationGate()
     private var motionLookupInput: String?
     private var displayedResultInput: String?
@@ -149,7 +152,7 @@ final class ExtractorViewModel: ObservableObject {
             scheduleClipboardInspection(autoEnabled: autoEnabled, isEditorFocused: isEditorFocused)
         } else {
             appActiveSince = nil
-            cancelMotionLookup()
+            cancelMotionLookup(keepSelection: true)
             clipboardReadinessTask?.cancel()
             clipboardReadinessTask = nil
             if let context = extractionContext {
@@ -603,52 +606,100 @@ final class ExtractorViewModel: ObservableObject {
         return false
     }
 
-    private func cancelMotionLookup() {
+    private func cancelMotionLookup(keepSelection: Bool = false) {
         motionLookupTask?.cancel()
         motionLookupTask = nil
         motionLookupGate.invalidate()
         isDetectingMotion = false
+        if !keepSelection {
+            isLiveMotionEnabled = false
+            motionDetectionMessage = nil
+            motionLookupInput = nil
+        }
     }
 
-    func retryMotionDetection() {
-        guard result?.platform == .douyin else { return }
-        cancelMotionLookup()
-        result?.metadata["liveWebFallback"] = "pending_nonblocking"
-        startMotionLookupIfNeeded()
+    func toggleLiveMotionDetection() {
+        if isLiveMotionEnabled {
+            cancelMotionLookup()
+            return
+        }
+        guard !isLoading, displayedResultInput == sourceText, let result, !result.images.isEmpty else { return }
+        isLiveMotionEnabled = true
+        motionLookupInput = sourceText
+        if MotionRefreshMatching.hasSaveableMotion(result) {
+            motionDetectionMessage = nil
+        } else {
+            startMotionLookupIfNeeded()
+        }
     }
 
     private func startMotionLookupIfNeeded() {
-        guard sceneIsActive, displayedResultInput == sourceText, extractionContext == nil, motionLookupTask == nil, let original = result,
-              original.metadata["liveWebFallback"] == "pending_nonblocking" else { return }
+        guard isLiveMotionEnabled, sceneIsActive, displayedResultInput == sourceText, motionLookupInput == sourceText,
+              extractionContext == nil, motionLookupTask == nil, let original = result, !original.images.isEmpty,
+              !MotionRefreshMatching.hasSaveableMotion(original) else { return }
         let generation = motionLookupGate.begin()
         let input = sourceText
-        motionLookupInput = input
+        let previous = motionLookupTail
         isDetectingMotion = true
-        motionLookupTask = Task { @MainActor [weak self] in
+        motionDetectionMessage = "正在检测实况…"
+        let task = Task { @MainActor [weak self] in
             guard let self else { return }
             defer {
                 if motionLookupGate.accepts(generation) { isDetectingMotion = false; motionLookupTask = nil }
             }
-            do {
-                await Task.yield()
-                try Task.checkCancellation()
-                let snapshot = try await environment.douyinProvider.motionSnapshot(for: original)
-                try Task.checkCancellation()
-                guard motionLookupGate.accepts(generation), sourceText == input, var current = result,
-                      current.debug.requestID == original.debug.requestID else { return }
-                // Merge only motion into the current result, preserving selected image/save/preview state.
-                if let snapshot { current = DouyinMotionEnrichment.merge(snapshot, into: current) }
-                else { current.metadata["liveWebFallback"] = "not_needed" }
-                result = current
-                environment.recordMotionCandidates(current)
-            } catch {
-                guard !Task.isCancelled, motionLookupGate.accepts(generation), sourceText == input,
-                      result?.debug.requestID == original.debug.requestID else { return }
-                result?.metadata["liveWebFallback"] = "unavailable_static_preserved"
-                LiveDebugStore.shared.record(workID: LiveDebugStore.workID(original), name: "dy_web_error",
-                    value: ["error": TraceSanitizer.safeReason(error)])
+            // A stop/start or background round must not overlap an older WebKit attempt.
+            await previous?.value
+            func belongsToCurrentGallery() -> Bool {
+                !Task.isCancelled && motionLookupGate.accepts(generation) && sceneIsActive
+                    && isLiveMotionEnabled && sourceText == input
+                    && result?.debug.requestID == original.debug.requestID
+                    && result?.images.map(\.id) == original.images.map(\.id)
             }
+            do {
+                try await ContinuousExtractionRetry.run { number in
+                    guard belongsToCurrentGallery() else { return false }
+                    motionDetectionMessage = "正在检测实况（第 \(number) 次）…"
+                    do {
+                        let matched: MediaResult
+                        if original.platform == .douyin {
+                            let snapshot = try await environment.douyinProvider.motionSnapshot(for: original, userRequested: true)
+                            guard belongsToCurrentGallery(), let current = result else { return false }
+                            if let snapshot {
+                                matched = DouyinMotionEnrichment.merge(snapshot, into: current)
+                            } else {
+                                let refreshed = try await environment.extractor.extract(from: input)
+                                guard belongsToCurrentGallery(), let latest = result else { return false }
+                                matched = MotionRefreshMatching.merge(refreshed, into: latest)
+                            }
+                        } else {
+                            let refreshed = try await environment.extractor.extract(from: input)
+                            guard belongsToCurrentGallery(), let current = result else { return false }
+                            matched = MotionRefreshMatching.merge(refreshed, into: current)
+                        }
+                        result = matched
+                        if MotionRefreshMatching.hasSaveableMotion(matched) {
+                            motionDetectionMessage = nil
+                            environment.recordMotionCandidates(matched)
+                            return false
+                        }
+                        let reason = matched.metadata["motion_stopReason"]
+                        motionDetectionMessage = reason == "ACCESS_RESTRICTED"
+                            ? "网页要求验证，尚未取得动轨；会继续重试。" : "尚未取得可配对动轨，继续检测…"
+                    } catch {
+                        guard belongsToCurrentGallery() else { return false }
+                        motionDetectionMessage = "本次没有取得动轨，继续检测…"
+                        LiveDebugStore.shared.record(workID: LiveDebugStore.workID(original), name: "live_lookup_error",
+                            value: ["error": TraceSanitizer.safeReason(error)])
+                    }
+                    return true
+                } waiting: { _ in
+                } sleep: { _ in
+                    try await Task.sleep(for: .seconds(1))
+                }
+            } catch { /* cancellation belongs to this gallery and task generation */ }
         }
+        motionLookupTask = task
+        motionLookupTail = task
     }
 
     private func resumePendingInternalRetryIfNeeded() {
@@ -757,6 +808,7 @@ final class ExtractorViewModel: ObservableObject {
         }
         do {
             result = try environment.parseWebSnapshot(snapshot, platform: platform)
+            displayedResultInput = sourceText
             if let result { environment.recordMotionCandidates(result) }
             selectedImageIndex = 0
             selectedVideoVariantIndex = 0
@@ -866,10 +918,12 @@ final class ExtractorViewModel: ObservableObject {
     }
 
     func saveCurrentImage() {
+        guard !isLoading, !isDetectingMotion else { return }
+        let allowLivePhoto = isLiveMotionEnabled
         activeOperation?.cancel()
         let generation = operationGate.begin()
         activeOperation = Task { @MainActor [weak self] in
-            guard let self, let original = result, original.images.indices.contains(selectedImageIndex) else { return }
+            guard let self, let result, result.images.indices.contains(selectedImageIndex) else { return }
             let index = selectedImageIndex
             isLoading = true
             errorMessage = nil
@@ -877,7 +931,6 @@ final class ExtractorViewModel: ObservableObject {
             statusMessage = "正在保存第 \(index + 1) 张图片"
             setImageResolutionState(.resolving, at: index)
             do {
-                let result = try await imageResultForSaving(original, indices: [index])
                 let downloaded: DownloadedImage
                 let asset = result.images[index]
                 if let selectedDownloadedImage,
@@ -898,7 +951,7 @@ final class ExtractorViewModel: ObservableObject {
                 }
                 let saveOutcome = try await environment.liveImageSaver.save(
                     image: downloaded, asset: asset, platform: result.platform,
-                    creationDate: Date(), requestID: result.debug.requestID
+                    creationDate: Date(), requestID: result.debug.requestID, allowLivePhoto: allowLivePhoto
                 )
                 guard operationGate.accepts(generation) else { return }
                 updateDebugImageCandidate(downloaded.candidate, asset: asset, purpose: "save", failures: [])
@@ -907,7 +960,7 @@ final class ExtractorViewModel: ObservableObject {
                 statusMessage = saveOutcome == .liveSaveFailedButStillSaved
                     ? "动态部分保存失败，已保存静态图"
                     : (saveOutcome == .liveSaved ? "实况照片已保存，可在相册长按播放"
-                        : (asset.isLiveCandidate ? "未取得动态部分，已保存静态图" : "图片已由 PhotoKit 确认保存"))
+                        : (allowLivePhoto && asset.isLiveCandidate ? "未取得动态部分，已保存静态图" : "图片已由 PhotoKit 确认保存"))
                 showToast(statusMessage ?? "图片 \(index + 1) 已保存")
             } catch {
                 guard operationGate.accepts(generation) else { return }
@@ -924,24 +977,15 @@ final class ExtractorViewModel: ObservableObject {
     }
 
     func saveAllImages() {
+        guard !isLoading, !isDetectingMotion else { return }
+        let allowLivePhoto = isLiveMotionEnabled
         activeOperation?.cancel()
         let generation = operationGate.begin()
         activeOperation = Task { @MainActor [weak self] in
-            guard let self, let original = result else { return }
+            guard let self, let result else { return }
             isLoading = true
             errorMessage = nil
             phaseText = "正在批量保存"
-            let result: MediaResult
-            do {
-                result = try await imageResultForSaving(original, indices: Array(original.images.indices))
-            } catch {
-                guard operationGate.accepts(generation) else { return }
-                errorMessage = "保存失败：" + userFacingMessage(for: error)
-                phaseText = "保存失败"
-                isLoading = false
-                activeOperation = nil
-                return
-            }
             let batchSaveTimestamp = Date()
             var failures: [PhotoSaveFailure] = []
             var successes = 0
@@ -968,10 +1012,10 @@ final class ExtractorViewModel: ObservableObject {
                     }
                     let saveOutcome = try await environment.liveImageSaver.save(
                         image: downloaded, asset: asset, platform: result.platform,
-                        creationDate: batchSaveTimestamp, requestID: result.debug.requestID
+                        creationDate: batchSaveTimestamp, requestID: result.debug.requestID, allowLivePhoto: allowLivePhoto
                     )
                     if saveOutcome == .liveSaved { liveSuccesses += 1 }
-                    if saveOutcome == .liveSaveFailedButStillSaved || (saveOutcome == .stillSaved && asset.isLiveCandidate) {
+                    if saveOutcome == .liveSaveFailedButStillSaved || (allowLivePhoto && saveOutcome == .stillSaved && asset.isLiveCandidate) {
                         staticFallbacks += 1
                     }
                     updateDebugImageCandidate(downloaded.candidate, asset: asset, purpose: "save", failures: [])
@@ -996,23 +1040,6 @@ final class ExtractorViewModel: ObservableObject {
             isLoading = false
             activeOperation = nil
         }
-    }
-
-    /// Await the existing bounded lookup only when the requested images still lack motion.
-    /// Never let a save initiated for one gallery consume a different extraction's images.
-    private func imageResultForSaving(_ original: MediaResult, indices: [Int]) async throws -> MediaResult {
-        if indices.contains(where: { original.images.indices.contains($0) && original.images[$0].motion == nil }),
-           let lookup = motionLookupTask {
-            statusMessage = "正在完成实况检测，随后保存…"
-            await lookup.value
-        }
-        try Task.checkCancellation()
-        guard let current = result,
-              current.platform == original.platform,
-              current.sourceURL == original.sourceURL,
-              current.debug.requestID == original.debug.requestID,
-              current.images.map(\.id) == original.images.map(\.id) else { throw CancellationError() }
-        return current
     }
 
     func selectVideoVariant(_ index: Int) {

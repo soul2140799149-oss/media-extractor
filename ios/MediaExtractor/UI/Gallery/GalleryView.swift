@@ -28,13 +28,16 @@ struct GalleryView: View {
 
                 preview
 
-                if model.isDetectingMotion {
-                    Text("图片已就绪，正在单独检测实况…")
-                        .font(.caption).foregroundStyle(AppTheme.secondaryText)
+                Button {
+                    model.toggleLiveMotionDetection()
+                } label: {
+                    Label(model.isDetectingMotion ? "停止检测" : (model.isLiveMotionEnabled ? "改为普通图片" : "检测实况"),
+                          systemImage: model.isDetectingMotion ? "stop.circle" : "livephoto")
                 }
-                if let reason = result.metadata["motion_stopReason"] {
-                    Text(reason == "ACCESS_RESTRICTED" ? "实况检测：网页要求验证，未取得动轨。" : "实况检测：网页未提供作品数据，已停止等待。")
-                        .font(.caption).foregroundStyle(AppTheme.secondaryText)
+                .buttonStyle(AppButtonStyle(variant: .secondary))
+                .disabled(model.isLoading)
+                if let message = model.motionDetectionMessage, model.isLiveMotionEnabled {
+                    Text(message).font(.caption).foregroundStyle(AppTheme.secondaryText)
                 }
 
                 #if DEBUG
@@ -48,14 +51,9 @@ struct GalleryView: View {
                     diagnosticExportURL = try? LiveDebugStore.shared.export(result)
                 }
                 if let diagnosticExportURL { ShareLink("分享诊断文件", item: diagnosticExportURL) }
-                if result.platform == .douyin, result.images.contains(where: { $0.motionURL == nil }) {
-                    Button("重新检测实况（不重新提取图片）") { model.retryMotionDetection() }
-                        .disabled(model.isDetectingMotion || model.isLoading)
-                }
                 #endif
 
-                if result.images.indices.contains(model.selectedImageIndex),
-                   result.images[model.selectedImageIndex].motionURL != nil {
+                if currentHasMotion {
                     Label("实况动轨已找到 · 保存为 LIVE", systemImage: "livephoto")
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(AppTheme.brandGreen)
@@ -83,7 +81,7 @@ struct GalleryView: View {
                         .buttonStyle(AppButtonStyle(variant: .accentSecondary))
                         .accessibilityLabel("保存全部")
                 }
-                .disabled(model.isLoading)
+                .disabled(model.isLoading || model.isDetectingMotion)
             }
             .appCard()
             #if DEBUG
@@ -99,8 +97,9 @@ struct GalleryView: View {
     }
 
     private var currentHasMotion: Bool {
-        guard let images = model.result?.images, images.indices.contains(model.selectedImageIndex) else { return false }
-        return images[model.selectedImageIndex].motionURL != nil
+        guard model.isLiveMotionEnabled, let result = model.result,
+              result.images.indices.contains(model.selectedImageIndex) else { return false }
+        return !VideoCandidatePolicy.saveable(result.images[model.selectedImageIndex].motion?.candidates ?? [], platform: result.platform).isEmpty
     }
 
     private var preview: some View {

@@ -80,10 +80,6 @@ public struct DouyinProvider: MediaProvider {
                 }
             }
             var result = try mapper.map(page: page, sourceURL: sourceURL, response: response)
-            if DouyinMotionEnrichment.shouldAttempt(result), motionFallback != nil {
-                // Return reliable stills immediately; the foreground UI owns cancellable enrichment.
-                result.metadata["liveWebFallback"] = "pending_nonblocking"
-            }
             if allowsSlidesExperiment, let endpoint = DouyinSlidesMotion.endpoint(for: result) {
                 do {
                     let supplemental = try await resolver.resolve(
@@ -125,9 +121,10 @@ public struct DouyinProvider: MediaProvider {
         return try mapper.map(page: page, sourceURL: sourceURL, response: response)
     }
 
-    public func motionSnapshot(for result: MediaResult) async throws -> DouyinMotionSnapshot? {
-        guard DouyinMotionEnrichment.shouldAttempt(result), let motionFallback,
-              let id = result.metadata["contentID"] else { return nil }
+    public func motionSnapshot(for result: MediaResult, userRequested: Bool = false) async throws -> DouyinMotionSnapshot? {
+        guard result.platform == .douyin, !result.images.isEmpty, let motionFallback,
+              let id = result.metadata["contentID"], !id.isEmpty, id.allSatisfy({ $0.isASCII && $0.isNumber }),
+              userRequested || DouyinMotionEnrichment.shouldAttempt(result) else { return nil }
         try Task.checkCancellation()
         return try await motionFallback.fetch(workID: id, result: result)
     }

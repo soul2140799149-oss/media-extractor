@@ -263,6 +263,7 @@ func makeMotionMovie(in directory: URL, audible: Bool, size: Int = 32, frames: I
         CVPixelBufferUnlockBaseAddress(buffer, [])
         #expect(adaptor.append(buffer, withPresentationTime: CMTime(value: Int64(frame), timescale: 30)))
     }
+    writer.endSession(atSourceTime: CMTime(value: Int64(frames), timescale: 30))
     input.markAsFinished()
     await writer.finishWriting()
     #expect(writer.status == .completed)
@@ -382,10 +383,18 @@ func silentMotionSavesForBothPlatforms(platform: Platform) async throws {
     let candidate = try #require(asset.candidates.first)
     let image = DownloadedImage(data: try Data(contentsOf: still), contentType: "image/jpeg", sourceURL: candidate.url, candidate: candidate)
     let date = Date(timeIntervalSince1970: 456)
+    // A valid embedded motion candidate must not trigger download or a paired
+    // resources transaction when the user has not enabled Live mode.
+    let staticOutcome = try await saver.save(image: image, asset: asset, platform: platform,
+                                             creationDate: date, requestID: nil, allowLivePhoto: false)
+    #expect(staticOutcome == .stillSaved)
+    #expect(await transport.paths.isEmpty)
+    #expect(await library.liveDates.isEmpty)
+    #expect(await library.dates == [date])
     let outcome = try await saver.save(image: image, asset: asset, platform: platform, creationDate: date, requestID: nil)
     #expect(outcome == .liveSaved)
     #expect(await library.liveDates == [date])
-    #expect(await library.dates.isEmpty)
+    #expect(await library.dates == [date])
     #expect(await transport.paths.count == 2)
     #expect(await transport.files.allSatisfy { !FileManager.default.fileExists(atPath: $0.path) })
 
@@ -399,6 +408,30 @@ func silentMotionSavesForBothPlatforms(platform: Platform) async throws {
     #expect(await rejectingLibrary.liveAttempts == 1)
     #expect(await rejectingLibrary.dates == [date])
     #expect(await fallbackTransport.paths.count == 1)
+}
+
+@Test("paired video preserves the source duration and final frame at different lengths", arguments: [37, 173])
+func pairedVideoPreservesSourceTimeline(frames: Int) async throws {
+    let directory = try LivePhotoWorkspace.create()
+    defer { LivePhotoWorkspace.cleanup(directory) }
+    let movie = try await makeMotionMovie(in: directory, audible: false, frames: frames)
+    let pair = try await LivePhotoVideoMetadataWriter().write(source: movie, identifier: UUID().uuidString, directory: directory)
+    let input = AVURLAsset(url: movie)
+    let output = AVURLAsset(url: pair)
+    let expected = Double(frames) / 30
+    #expect(abs(try await input.load(.duration).seconds - expected) < 0.002)
+    #expect(abs(try await output.load(.duration).seconds - expected) < 0.002)
+    let track = try #require(try await output.loadTracks(withMediaType: .video).first)
+    let reader = try AVAssetReader(asset: output)
+    let samples = AVAssetReaderTrackOutput(track: track, outputSettings: nil)
+    reader.add(samples)
+    #expect(reader.startReading())
+    var stamps: [Double] = []
+    while let sample = samples.copyNextSampleBuffer() { stamps.append(sample.presentationTimeStamp.seconds) }
+    #expect(reader.status == .completed)
+    #expect(stamps.count == frames)
+    let last = try #require(stamps.max())
+    #expect(abs(last - Double(frames - 1) / 30) < 0.002)
 }
 
 private final class LiveValidationCompletion: @unchecked Sendable {

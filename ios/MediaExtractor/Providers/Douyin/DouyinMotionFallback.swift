@@ -46,7 +46,9 @@ enum DouyinMotionEnrichment {
     static func merge(_ snapshot: DouyinMotionSnapshot, into result: MediaResult) -> MediaResult {
         guard snapshot.workID == result.metadata["contentID"], ["rsc", "dom"].contains(snapshot.source) else { return result }
         var updated = result
-        for index in updated.images.indices where updated.images[index].motion == nil {
+        for index in updated.images.indices where VideoCandidatePolicy.saveable(
+            updated.images[index].motion?.candidates ?? [], platform: .douyin
+        ).isEmpty {
             let image = updated.images[index]
             let matches = snapshot.slides.filter { slide in
                 // Keep the original, uncompressed index AND require still-image identity evidence.

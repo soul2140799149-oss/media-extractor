@@ -8,13 +8,19 @@ public struct LivePhotoVideoMetadataWriter: Sendable {
     public static let stillKey = "com.apple.quicktime.still-image-time"
 
     public func write(source: URL, identifier: String, directory: URL) async throws -> URL {
-        let asset = AVURLAsset(url: source)
+        let asset = AVURLAsset(url: source, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
         let videos = try await asset.loadTracks(withMediaType: .video)
         let audio = try await asset.loadTracks(withMediaType: .audio)
-        guard videos.count == 1 else { throw LivePhotoError.unsupportedVideoTrack }
+        guard videos.count == 1, let videoTrack = videos.first else { throw LivePhotoError.unsupportedVideoTrack }
+        let sourceDuration = try await asset.load(.duration)
+        let sourceVideoRange = try await videoTrack.load(.timeRange)
+        guard sourceDuration.isNumeric, sourceDuration > .zero, sourceVideoRange.duration > .zero else {
+            throw LivePhotoError.unsupportedVideoTrack
+        }
         let destination = directory.appendingPathComponent("paired.mov")
         let reader = try AVAssetReader(asset: asset)
         let writer = try AVAssetWriter(outputURL: destination, fileType: .mov)
+        writer.movieTimeScale = max(600, sourceDuration.timescale, sourceVideoRange.duration.timescale)
         var channels: [(AVAssetReaderTrackOutput, AVAssetWriterInput)] = []
         for track in videos + audio {
             let formats = try await track.load(.formatDescriptions)
@@ -56,8 +62,11 @@ public struct LivePhotoVideoMetadataWriter: Sendable {
             time.key = Self.stillKey as NSString
             time.value = NSNumber(value: Int8(0))
             time.dataType = kCMMetadataBaseDataType_SInt8 as String
-            guard adaptor.append(AVTimedMetadataGroup(items: [time], timeRange: CMTimeRange(
-                start: .zero, duration: CMTime(value: 1, timescale: 30)
+            // This is a marker for the still, not the duration of the video.
+            let stillStart = max(.zero, sourceVideoRange.start)
+            let stillDuration = min(CMTime(value: 1, timescale: 30), sourceDuration - stillStart)
+            guard stillDuration > .zero, adaptor.append(AVTimedMetadataGroup(items: [time], timeRange: CMTimeRange(
+                start: stillStart, duration: stillDuration
             ))) else { throw LivePhotoError.videoMetadataWriteFailed }
             metadataInput.markAsFinished()
             // Interleave compressed track samples with bounded memory. Preserve every audio track.
@@ -82,10 +91,24 @@ public struct LivePhotoVideoMetadataWriter: Sendable {
                 if advanced { lastProgress = .now }
                 else { try await Task.sleep(nanoseconds: 2_000_000) }
             }
+            // An implicit end uses the last appended sample's timestamp, not necessarily
+            // the source end (which includes the final sample's presentation duration).
+            writer.endSession(atSourceTime: sourceDuration)
             await writer.finishWriting()
             try Task.checkCancellation()
             guard writer.status == .completed else { throw LivePhotoError.assetWriterFailed }
-            let verified = AVURLAsset(url: destination)
+            let verified = AVURLAsset(url: destination, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
+            let outputDuration = try await verified.load(.duration)
+            let outputVideos = try await verified.loadTracks(withMediaType: .video)
+            guard let outputVideo = outputVideos.first, outputVideos.count == 1 else {
+                throw LivePhotoError.pairedPhotoValidationFailed
+            }
+            let outputVideoRange = try await outputVideo.load(.timeRange)
+            let rounding = 1.0 / 600.0 + 0.000_001
+            guard abs(sourceDuration.seconds - outputDuration.seconds) <= rounding,
+                  abs(sourceVideoRange.end.seconds - outputVideoRange.end.seconds) <= rounding else {
+                throw LivePhotoError.pairedPhotoValidationFailed
+            }
             let outputAudio = try await verified.loadTracks(withMediaType: .audio)
             let outputMetadata = try await verified.loadTracks(withMediaType: .metadata)
             let metadata = try await verified.load(.metadata)

@@ -191,6 +191,24 @@ public actor MotionProbe {
 }
 
 public enum MotionRefreshMatching {
+    static func hasSaveableMotion(_ result: MediaResult) -> Bool {
+        result.images.contains {
+            !VideoCandidatePolicy.saveable($0.motion?.candidates ?? [], platform: result.platform).isEmpty
+        }
+    }
+
+    static func merge(_ refreshed: MediaResult, into original: MediaResult) -> MediaResult {
+        var updated = original
+        for index in original.images.indices where VideoCandidatePolicy.saveable(
+            original.images[index].motion?.candidates ?? [], platform: original.platform
+        ).isEmpty {
+            let found = candidates(for: original.images[index], original: original, refreshed: refreshed)
+            guard !VideoCandidatePolicy.saveable(found, platform: original.platform).isEmpty else { continue }
+            updated.images[index].motion = .init(candidates: found, matchingEvidence: "refreshed_work_and_image_identity")
+        }
+        return updated
+    }
+
     public static func candidates(for image: ImageAsset, original: MediaResult, refreshed: MediaResult) -> [VideoVariant] {
         guard original.platform == refreshed.platform,
               let id = original.metadata["contentID"], !id.isEmpty,
