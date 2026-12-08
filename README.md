@@ -1,12 +1,12 @@
 # 媒体提取器 Pro · LiveContainer 版
 
-在 iPhone 的 LiveContainer 中打开媒体提取器 Pro，粘贴抖音或小红书的公开分享链接，就能预览图片和视频并保存到系统相册。要保存实况照片（Live Photo），在图文结果里点「检测实况」。
+媒体提取器 Pro 是为 **LiveContainer（JIT-less）** 构建的 iPhone 原生应用。粘贴抖音或小红书的公开分享链接，即可预览作品的图片、视频并保存到系统相册。想保存实况照片（Live Photo），在图文结果里点「检测实况」。
 
 | 项目 | 说明 |
 | --- | --- |
 | 当前版本 | **v1.1.0 · 构建 35** |
 | 使用环境 | iOS 17 或更新版本，已配置 LiveContainer（JIT-less） |
-| 运行方式 | iPhone 联网直连平台，解析、下载和保存都在本机完成 |
+| 运行方式 | iPhone 联网直连平台，解析、下载和保存都在本机完成，不需要电脑或额外的解析服务 |
 
 ## 下载与安装
 
@@ -28,4 +28,6 @@
 
 ## 开发与构建
 
-[LiveContainer 版构建与测试说明](ios/MediaExtractor/README.md)
+仓库当前只维护 LiveContainer 版。应用源码位于 [`ios/MediaExtractor`](ios/MediaExtractor)，抖音和小红书的回归样本随 Swift 测试打包。GitHub Actions 在 macOS 上运行 Swift 测试、构建 iPhoneOS 应用并上传未签名 IPA。
+
+本地开发见 [LiveContainer 版构建与测试说明](ios/MediaExtractor/README.md)。
