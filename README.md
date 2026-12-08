@@ -1,13 +1,12 @@
-# 媒体提取器 Pro（MediaExtractor）
+# 媒体提取器 Pro · LiveContainer 版
 
-在 iPhone 上提取抖音、小红书的公开分享内容，预览图片和视频，并保存到系统相册。有对应动轨的图文也可以保存为实况照片（Live Photo）。
+在 iPhone 的 LiveContainer 中打开媒体提取器 Pro，粘贴抖音或小红书的公开分享链接，就能预览图片和视频并保存到系统相册。要保存实况照片（Live Photo），在图文结果里点「检测实况」。
 
 | 项目 | 说明 |
 | --- | --- |
-| iPhone 版本 | **v1.1.0 · 构建 35**，要求 iOS 17 或更新版本 |
-| 支持平台 | 抖音、小红书：图文、视频和带可用动轨的实况照片 |
-| 运行方式 | iPhone 直接访问平台页面和媒体地址，解析、下载、保存都在本机完成。需要联网，不需要电脑、局域网服务或第三方解析 API |
-| 安装方式 | 从 GitHub Actions 下载未签名 IPA，导入已配置好的 LiveContainer，使用 JIT-less 模式运行 |
+| 当前版本 | **v1.1.0 · 构建 35** |
+| 使用环境 | iOS 17 或更新版本，已配置 LiveContainer（JIT-less） |
+| 运行方式 | iPhone 联网直连平台，解析、下载和保存都在本机完成 |
 
 ## 下载与安装
 
@@ -27,7 +26,6 @@
 
 直接解析失败时，如果页面出现「打开网页继续尝试」，可用 App 内置网页再试一次。请只保存你有权保存的内容。
 
-## 仓库里的两个版本
+## 开发与构建
 
-- [iPhone 原生版](ios/MediaExtractor/README.md)：SwiftUI、AVFoundation、PhotoKit 和 WKWebView。原生版不支持 X/Twitter。
-- [原 Windows / Flask 网页版](README_WINDOWS.md)：原有代码保留，可独立启动，支持抖音、小红书和 X/Twitter。需要部署到 Linux 时参见 [部署说明](README_DEPLOY.md)。
+[LiveContainer 版构建与测试说明](ios/MediaExtractor/README.md)

@@ -1,6 +1,6 @@
-# MediaExtractor iOS
+# MediaExtractor · LiveContainer 版构建说明
 
-**v1.1.0 · 构建 35**。这是支持抖音、小红书的 SwiftUI 原生应用，最低系统版本为 iOS 17。iPhone 直接访问平台公开页面和媒体地址，并在本机完成解析、预览与 PhotoKit 保存。Windows / Flask 网页版是独立实现，不参与 iPhone 版运行。
+**v1.1.0 · 构建 35**。这是支持抖音、小红书的 SwiftUI 原生应用，面向 iOS 17 或更新版本的 LiveContainer（JIT-less）。iPhone 直接访问平台公开页面和媒体地址，并在本机完成解析、预览与 PhotoKit 保存。
 
 下载 IPA、导入 LiveContainer 和日常操作见[仓库首页](../../README.md#下载与安装)。
 
