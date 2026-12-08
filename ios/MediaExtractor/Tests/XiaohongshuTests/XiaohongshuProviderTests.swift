@@ -2,12 +2,6 @@ import Foundation
 import Testing
 @testable import MediaExtractorKit
 
-private func xhsRepositoryFixture(_ name: String) throws -> String {
-    var root = URL(fileURLWithPath: #filePath)
-    for _ in 0..<5 { root.deleteLastPathComponent() }
-    return try String(contentsOf: root.appendingPathComponent("tests/fixtures/\(name)"), encoding: .utf8)
-}
-
 private func xhsFixtureResult(_ html: String, finalURL: URL = URL(string: "https://xhslink.com/a")!) throws -> MediaResult {
     let page = XiaohongshuHTMLParser().parse(html: html, pageURL: finalURL)
     let response = HTTPResponse(finalURL: finalURL, statusCode: 200, headers: ["Content-Type": "text/html"], body: Data(html.utf8))
@@ -112,7 +106,7 @@ private actor XHSAttemptRecorder {
 }
 
 @Test func parsesSharedPythonFixtureWithFullImageList() throws {
-    let result = try xhsFixtureResult(xhsRepositoryFixture("xiaohongshu.html"))
+    let result = try xhsFixtureResult(TestFixtures.text("xiaohongshu.html"))
     #expect(result.title == "本地夹具\n不访问真实平台")
     #expect(result.images.count == 2)
     #expect(result.images.map { $0.candidates.first?.url.absoluteString } == [

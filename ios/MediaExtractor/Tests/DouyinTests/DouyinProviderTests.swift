@@ -2,12 +2,6 @@ import Foundation
 import Testing
 @testable import MediaExtractorKit
 
-private func repositoryFixture(_ name: String) throws -> String {
-    var root = URL(fileURLWithPath: #filePath)
-    for _ in 0..<5 { root.deleteLastPathComponent() }
-    return try String(contentsOf: root.appendingPathComponent("tests/fixtures/\(name)"), encoding: .utf8)
-}
-
 private func douyinFixtureResult(_ html: String, finalURL: URL = URL(string: "https://v.douyin.com/abc/")!) throws -> MediaResult {
     let page = DouyinHTMLParser().parse(html: html, pageURL: finalURL)
     let response = HTTPResponse(finalURL: finalURL, statusCode: 200, headers: ["Content-Type": "text/html"], body: Data(html.utf8))
@@ -32,7 +26,7 @@ private actor DouyinPageTransport: HTTPTransport {
 }
 
 @Test func parsesSharedPythonFixtureWithGalleryOrderParity() throws {
-    let result = try douyinFixtureResult(repositoryFixture("douyin.html"))
+    let result = try douyinFixtureResult(TestFixtures.text("douyin.html"))
     #expect(result.title == "测试图文")
     #expect(result.images.count == 3)
     #expect(result.images.map { $0.candidates.first?.url.absoluteString } == [

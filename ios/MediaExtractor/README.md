@@ -20,6 +20,8 @@
 swift test --package-path ios/MediaExtractor
 ```
 
+抖音、小红书的回归样本位于 `Tests/Fixtures`。Swift 测试直接读取随测试打包的固定样本与预期结果，不再运行旧版 Python 解析器。
+
 用 XcodeGen 生成工程：
 
 ```sh

@@ -1,4 +1,6 @@
-# iOS 原生迁移映射
+# iOS 原生迁移映射（历史记录）
+
+> 本页记录迁移时的方案，不是当前功能说明。旧 Windows / Flask 源码已从主分支移除；抖音、小红书的回归样本已迁入 Swift 测试资源。当前实况功能与构建方式见 [LiveContainer 版说明](../ios/MediaExtractor/README.md)。
 
 ## 当前范围
 

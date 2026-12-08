@@ -32,6 +32,7 @@ let package = Package(
             name: "MediaExtractorKitTests",
             dependencies: ["MediaExtractorKit"],
             path: "Tests",
+            resources: [.copy("Fixtures")],
             swiftSettings: [.swiftLanguageMode(.v5)]
         ),
     ]

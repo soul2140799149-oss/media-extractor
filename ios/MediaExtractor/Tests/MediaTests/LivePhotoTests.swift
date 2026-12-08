@@ -123,18 +123,13 @@ func pairedCreationPlan() {
     #expect(request.creationDate == date)
 }
 
-@Test("shared Python Live Photo fixtures retain existing still and motion mirror order")
+@Test("Live Photo fixtures retain existing still and motion mirror order")
 func sharedLiveFixtures() throws {
-    var root = URL(fileURLWithPath: #filePath)
-    for _ in 0..<5 { root.deleteLastPathComponent() }
-    func fixture(_ name: String) throws -> [String: Any] {
-        try #require(JSONSerialization.jsonObject(with: Data(contentsOf: root.appendingPathComponent("tests/fixtures/\(name)"))) as? [String: Any])
-    }
-    let dy = try fixture("douyin_live_photo.json")
+    let dy = try TestFixtures.jsonObject("douyin_live_photo.json")
     let images = DouyinMapper().imageAssets(from: try #require(dy["item"] as? [String: Any]), referer: liveReferer)
     #expect(images.count == 1)
     #expect(images[0].motion?.candidates.map { $0.url.lastPathComponent } == ["live-motion-a", "live-motion-b"])
-    let xhs = try fixture("xhs_live_photo.json")
+    let xhs = try TestFixtures.jsonObject("xhs_live_photo.json")
     let xhsImages = XiaohongshuMapper().imageAssets(from: try #require(xhs["note"] as? [String: Any]), suspectedDiscovery: false, referer: liveReferer)
     #expect(xhsImages.count == 1)
     #expect(xhsImages[0].motionURL?.lastPathComponent == "live.mp4")

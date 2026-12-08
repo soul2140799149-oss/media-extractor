@@ -1,8 +1,0 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512" role="img" aria-label="媒体提取器图标">
-  <rect width="512" height="512" rx="112" fill="#4CAF50"/>
-  <rect x="101" y="115" width="310" height="235" rx="37" fill="#ffffff"/>
-  <circle cx="192" cy="192" r="35" fill="#4CAF50"/>
-  <path d="M128 312l83-83 56 56 40-40 77 67H128z" fill="#a5d6a7"/>
-  <path d="M256 371v83m0 0l-45-45m45 45l45-45" fill="none" stroke="#ffffff" stroke-width="27" stroke-linecap="round" stroke-linejoin="round"/>
-</svg>
-

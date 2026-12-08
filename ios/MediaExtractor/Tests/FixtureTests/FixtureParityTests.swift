@@ -34,27 +34,16 @@ private struct ParityManifest: Codable {
     var xiaohongshu: ParityRecord
 }
 
-private func parityRepositoryRoot() -> URL {
-    var root = URL(fileURLWithPath: #filePath)
-    for _ in 0..<5 { root.deleteLastPathComponent() }
-    return root
-}
-
 private func loadParityManifest() throws -> ParityManifest {
-    let data = try Data(contentsOf: parityRepositoryRoot().appendingPathComponent("tests/fixtures/ios-parity.json"))
-    return try JSONDecoder().decode(ParityManifest.self, from: data)
+    try JSONDecoder().decode(ParityManifest.self, from: TestFixtures.data("ios-parity.json"))
 }
 
 private func loadFixture(_ name: String) throws -> String {
-    try String(
-        contentsOf: parityRepositoryRoot().appendingPathComponent("tests/fixtures/\(name)"),
-        encoding: .utf8
-    )
+    try TestFixtures.text(name)
 }
 
 private func loadJSONFixture(_ name: String) throws -> [String: Any] {
-    let data = try Data(contentsOf: parityRepositoryRoot().appendingPathComponent("tests/fixtures/\(name)"))
-    return try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+    try TestFixtures.jsonObject(name)
 }
 
 private func dataFromHex(_ value: String) -> Data? {
