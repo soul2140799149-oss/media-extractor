@@ -245,10 +245,17 @@ func makeMotionMovie(in directory: URL, audible: Bool, size: Int = 32, frames: I
         kCVPixelBufferWidthKey as String: size, kCVPixelBufferHeightKey as String: size,
     ])
     writer.add(input)
-    #expect(writer.startWriting())
+    try #require(writer.startWriting())
     writer.startSession(atSourceTime: .zero)
     for frame in 0..<frames {
-        while !input.isReadyForMoreMediaData { try await Task.sleep(nanoseconds: 2_000_000) }
+        let deadline = ContinuousClock.now + .seconds(15)
+        while !input.isReadyForMoreMediaData {
+            guard writer.status == .writing, ContinuousClock.now < deadline else {
+                writer.cancelWriting()
+                throw MediaError.mediaValidation("Fixture writer stalled at frame \(frame) / \(frames)")
+            }
+            try await Task.sleep(nanoseconds: 2_000_000)
+        }
         var pixel: CVPixelBuffer?
         CVPixelBufferCreate(kCFAllocatorDefault, size, size, kCVPixelFormatType_32ARGB, nil, &pixel)
         let buffer = try #require(pixel)
@@ -256,12 +263,12 @@ func makeMotionMovie(in directory: URL, audible: Bool, size: Int = 32, frames: I
         let base = try #require(CVPixelBufferGetBaseAddress(buffer))
         memset(base, Int32(80 + frame), CVPixelBufferGetDataSize(buffer))
         CVPixelBufferUnlockBaseAddress(buffer, [])
-        #expect(adaptor.append(buffer, withPresentationTime: CMTime(value: Int64(frame), timescale: 30)))
+        try #require(adaptor.append(buffer, withPresentationTime: CMTime(value: Int64(frame), timescale: 30)))
     }
     writer.endSession(atSourceTime: CMTime(value: Int64(frames), timescale: 30))
     input.markAsFinished()
     await writer.finishWriting()
-    #expect(writer.status == .completed)
+    try #require(writer.status == .completed)
     if !audible { return videoURL }
     // A synthetic audible PCM WAV avoids downloaded/copyrighted fixtures and external test dependencies.
     var wave = Data()

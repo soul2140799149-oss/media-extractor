@@ -23,7 +23,9 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Toolchain information
         run: |
@@ -36,7 +38,9 @@ jobs:
         run: brew install xcodegen
 
       - name: Test MediaExtractor Swift package
-        run: swift test --package-path ios/MediaExtractor
+        # Avoid running the entire AVFoundation / Photos fixture set at once.
+        timeout-minutes: 7
+        run: swift test --package-path ios/MediaExtractor --no-parallel
 
       - name: Generate Xcode project
         working-directory: ios/MediaExtractor
@@ -77,7 +81,7 @@ jobs:
           ls -lh "$IPA"
 
       - name: Upload unsigned MediaExtractor IPA
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: MediaExtractor-unsigned
           path: ${{ runner.temp }}/MediaExtractor-unsigned.ipa
@@ -116,7 +120,7 @@ jobs:
           shasum -a 256 "$RUNNER_TEMP/MediaExtractor-MotionDebug-unsigned.ipa"
 
       - name: Upload motion test IPA
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: MediaExtractor-MotionDebug-unsigned
           path: ${{ runner.temp }}/MediaExtractor-MotionDebug-unsigned.ipa
