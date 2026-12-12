@@ -62,10 +62,17 @@ struct XiaohongshuHTMLParser {
             else { continue }
             result.append((id, object))
         }
+        // The two marker spellings often refer to the very same assignment.
+        // Preserve the parser paths and diagnostic state count without decoding it twice.
+        var previous: (raw: String, object: Any)?
         for marker in ["window.__INITIAL_STATE__", "__INITIAL_STATE__="] {
-            guard let raw = ProviderParsing.balancedObject(in: html, marker: marker),
-                  let object = ProviderParsing.jsonObject(ProviderParsing.replaceJavaScriptUndefined(raw))
-            else { continue }
+            guard let raw = ProviderParsing.balancedObject(in: html, marker: marker) else { continue }
+            if let previous, previous.raw.utf8.elementsEqual(raw.utf8) {
+                result.append((marker, previous.object))
+                continue
+            }
+            guard let object = ProviderParsing.jsonObject(ProviderParsing.replaceJavaScriptUndefined(raw)) else { continue }
+            previous = (raw, object)
             result.append((marker, object))
         }
         return result
@@ -73,7 +80,8 @@ struct XiaohongshuHTMLParser {
 
     func findNote(in state: Any, targetNoteID: String?) -> (note: [String: Any]?, sawMap: Bool) {
         var maps: [[String: Any]] = []
-        for item in ProviderParsing.dictionaries(in: state) {
+        let items = ProviderParsing.dictionaries(in: state)
+        for item in items {
             for key in ["noteDetailMap", "note_detail_map"] {
                 if let map = unwrapReactive(item[key]) as? [String: Any] { maps.append(map) }
             }
@@ -97,7 +105,7 @@ struct XiaohongshuHTMLParser {
             if targetNoteID == nil, candidates.count == 1 { return (candidates[0], true) }
         }
         if let targetNoteID {
-            for item in ProviderParsing.dictionaries(in: state) {
+            for item in items {
                 if Self.noteID(from: item) == targetNoteID, looksLikeNote(item) {
                     return (item, !maps.isEmpty)
                 }
@@ -109,7 +117,7 @@ struct XiaohongshuHTMLParser {
             }
             return (nil, !maps.isEmpty)
         }
-        return (bestNote(in: state), !maps.isEmpty)
+        return (bestNote(in: items), !maps.isEmpty)
     }
 
     func title(from note: [String: Any]) -> String {
@@ -132,15 +140,14 @@ struct XiaohongshuHTMLParser {
             .first(where: { $0.name == "noteId" })?.value
     }
 
-    private func bestNote(in state: Any) -> [String: Any]? {
+    private func bestNote(in items: [[String: Any]]) -> [String: Any]? {
         var best: [String: Any]?
         var bestScore = -1
-        for item in ProviderParsing.dictionaries(in: state) {
-            let keys = Set(item.keys)
+        for item in items {
             var score = 0
-            if !keys.isDisjoint(with: ["noteId", "note_id", "id"]) { score += 2 }
-            if !keys.isDisjoint(with: ["title", "desc", "description"]) { score += 1 }
-            if !keys.isDisjoint(with: ["imageList", "image_list", "images", "video"]) { score += 4 }
+            if item["noteId"] != nil || item["note_id"] != nil || item["id"] != nil { score += 2 }
+            if item["title"] != nil || item["desc"] != nil || item["description"] != nil { score += 1 }
+            if item["imageList"] != nil || item["image_list"] != nil || item["images"] != nil || item["video"] != nil { score += 4 }
             if score > bestScore { best = item; bestScore = score }
         }
         return bestScore >= 4 ? best : nil

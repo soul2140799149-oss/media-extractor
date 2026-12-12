@@ -28,16 +28,7 @@ enum ProviderParsing {
     }
 
     static func firstText(_ value: Any?, keys: String...) -> String? {
-        guard let dictionary = value as? [String: Any] else { return nil }
-        for key in keys {
-            if let text = dictionary[key] as? String, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                return text.trimmingCharacters(in: .whitespacesAndNewlines)
-            }
-            if let number = dictionary[key] as? NSNumber {
-                return number.stringValue
-            }
-        }
-        return nil
+        firstText(value, keys: keys)
     }
 
     static func firstInt(_ value: Any?, keys: String...) -> Int? {
@@ -48,8 +39,9 @@ enum ProviderParsing {
     private static func firstText(_ value: Any?, keys: [String]) -> String? {
         guard let dictionary = value as? [String: Any] else { return nil }
         for key in keys {
-            if let text = dictionary[key] as? String, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                return text.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let text = dictionary[key] as? String {
+                let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty { return trimmed }
             }
             if let number = dictionary[key] as? NSNumber { return number.stringValue }
         }
@@ -83,10 +75,12 @@ enum ProviderParsing {
     static func normalizedMediaURL(_ value: Any?, forceHTTPS: Bool = false) -> URL? {
         guard var raw = value as? String else { return nil }
         raw = URLExtractor.decodeHTMLEntities(raw.trimmingCharacters(in: .whitespacesAndNewlines))
-            .replacingOccurrences(of: "\\u002F", with: "/")
-            .replacingOccurrences(of: "\\/", with: "/")
+        if raw.utf8.contains(0x5C) {
+            raw = raw.replacingOccurrences(of: "\\u002F", with: "/")
+                .replacingOccurrences(of: "\\/", with: "/")
+        }
         if raw.hasPrefix("//") { raw = "https:" + raw }
-        if forceHTTPS, raw.lowercased().hasPrefix("http://") {
+        if forceHTTPS, raw.prefix(7).lowercased() == "http://" {
             raw = "https://" + raw.dropFirst("http://".count)
         }
         guard let url = URL(string: raw),
@@ -94,7 +88,7 @@ enum ProviderParsing {
               scheme == "http" || scheme == "https",
               url.host != nil
         else { return nil }
-        guard var components = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return url }
+        guard url.fragment != nil, var components = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return url }
         components.fragment = nil
         return components.url
     }
@@ -178,28 +172,31 @@ enum ProviderParsing {
     }
 
     static func balancedObject(in source: String, marker: String) -> String? {
-        guard let markerRange = source.range(of: marker),
-              let start = source[markerRange.upperBound...].firstIndex(of: "{")
+        // Braces, quotes and escapes are ASCII. Scan the original UTF-8 storage
+        // rather than segmenting every Chinese character or emoji into graphemes.
+        let bytes = source.utf8
+        guard let markerRange = source.range(of: marker, options: .literal),
+              let start = bytes[markerRange.upperBound...].firstIndex(of: 0x7B)
         else { return nil }
         var depth = 0
-        var quote: Character?
+        var quote: UInt8?
         var escaped = false
         var index = start
-        while index < source.endIndex {
-            let character = source[index]
+        while index < bytes.endIndex {
+            let byte = bytes[index]
             if let currentQuote = quote {
                 if escaped { escaped = false }
-                else if character == "\\" { escaped = true }
-                else if character == currentQuote { quote = nil }
-            } else if character == "\"" || character == "'" {
-                quote = character
-            } else if character == "{" {
+                else if byte == 0x5C { escaped = true }
+                else if byte == currentQuote { quote = nil }
+            } else if byte == 0x22 || byte == 0x27 {
+                quote = byte
+            } else if byte == 0x7B {
                 depth += 1
-            } else if character == "}" {
+            } else if byte == 0x7D {
                 depth -= 1
-                if depth == 0 { return String(source[start...index]) }
+                if depth == 0 { return String(decoding: bytes[start...index], as: UTF8.self) }
             }
-            index = source.index(after: index)
+            bytes.formIndex(after: &index)
         }
         return nil
     }
@@ -223,7 +220,9 @@ enum ProviderParsing {
     }
 
     static func replaceJavaScriptUndefined(_ source: String) -> String {
+        guard source.contains("undefined") else { return source }
         var output = ""
+        output.reserveCapacity(source.utf8.count)
         var index = source.startIndex
         var quote: Character?
         var escaped = false
@@ -243,7 +242,7 @@ enum ProviderParsing {
                 index = source.index(after: index)
                 continue
             }
-            if source[index...].hasPrefix("undefined") {
+            if character == "u", source[index...].hasPrefix("undefined") {
                 let end = source.index(index, offsetBy: "undefined".count)
                 let before = index > source.startIndex ? source[source.index(before: index)] : " "
                 let after = end < source.endIndex ? source[end] : " "

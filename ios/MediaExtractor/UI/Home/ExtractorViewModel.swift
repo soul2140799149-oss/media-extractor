@@ -739,36 +739,36 @@ final class ExtractorViewModel: ObservableObject {
             do {
                 try await ContinuousExtractionRetry.run { number in
                     guard belongsToCurrentGallery() else { return false }
-                    motionDetectionMessage = "正在检测实况（第 \(number) 次）…"
+                    self.motionDetectionMessage = "正在检测实况（第 \(number) 次）…"
                     do {
                         let matched: MediaResult
                         if original.platform == .douyin {
-                            let snapshot = try await environment.douyinProvider.motionSnapshot(for: original, userRequested: true)
-                            guard belongsToCurrentGallery(), let current = result else { return false }
+                            let snapshot = try await self.environment.douyinProvider.motionSnapshot(for: original, userRequested: true)
+                            guard belongsToCurrentGallery(), let current = self.result else { return false }
                             if let snapshot {
                                 matched = DouyinMotionEnrichment.merge(snapshot, into: current)
                             } else {
-                                let refreshed = try await environment.extractor.extract(from: input)
-                                guard belongsToCurrentGallery(), let latest = result else { return false }
+                                let refreshed = try await self.environment.extractor.extract(from: input)
+                                guard belongsToCurrentGallery(), let latest = self.result else { return false }
                                 matched = MotionRefreshMatching.merge(refreshed, into: latest)
                             }
                         } else {
-                            let refreshed = try await environment.extractor.extract(from: input)
-                            guard belongsToCurrentGallery(), let current = result else { return false }
+                            let refreshed = try await self.environment.extractor.extract(from: input)
+                            guard belongsToCurrentGallery(), let current = self.result else { return false }
                             matched = MotionRefreshMatching.merge(refreshed, into: current)
                         }
-                        result = matched
+                        self.result = matched
                         if MotionRefreshMatching.hasSaveableMotion(matched) {
-                            motionDetectionMessage = nil
-                            environment.recordMotionCandidates(matched)
+                            self.motionDetectionMessage = nil
+                            self.environment.recordMotionCandidates(matched)
                             return false
                         }
                         let reason = matched.metadata["motion_stopReason"]
-                        motionDetectionMessage = reason == "ACCESS_RESTRICTED"
+                        self.motionDetectionMessage = reason == "ACCESS_RESTRICTED"
                             ? "网页要求验证，尚未取得动轨；会继续重试。" : "尚未取得可配对动轨，继续检测…"
                     } catch {
                         guard belongsToCurrentGallery() else { return false }
-                        motionDetectionMessage = "本次没有取得动轨，继续检测…"
+                        self.motionDetectionMessage = "本次没有取得动轨，继续检测…"
                         LiveDebugStore.shared.record(workID: LiveDebugStore.workID(original), name: "live_lookup_error",
                             value: ["error": TraceSanitizer.safeReason(error)])
                     }
@@ -1034,12 +1034,12 @@ final class ExtractorViewModel: ObservableObject {
                     var next = 0
                     var ready: [Int: Download] = [:]
                     for (position, index) in indices.enumerated() {
-                        try await waitForImageSaveRuntime(background, generation: generation)
-                        statusMessage = isBatch
+                        try await self.waitForImageSaveRuntime(background, generation: generation)
+                        self.statusMessage = isBatch
                             ? "正在保存 \(position + 1) / \(indices.count)（第 \(index + 1) 张）"
                             : "正在保存第 \(index + 1) 张图片"
                         let asset = gallery.images[index]
-                        setImageResolutionState(.resolving, at: index)
+                        self.setImageResolutionState(.resolving, at: index)
                         while next < min(position + 2, indices.count) {
                             let key = indices[next]
                             let item = gallery.images[key]
@@ -1059,18 +1059,18 @@ final class ExtractorViewModel: ObservableObject {
                             guard let (key, downloaded) = try await group.next() else { throw MediaError.missingMedia }
                             ready[key] = downloaded
                         }
-                        try await waitForImageSaveRuntime(background, generation: generation)
+                        try await self.waitForImageSaveRuntime(background, generation: generation)
                         do {
                             guard let download = ready.removeValue(forKey: index) else { throw MediaError.missingMedia }
                             let image = try download.get()
-                            let outcome = try await environment.liveImageSaver.save(
+                            let outcome = try await self.environment.liveImageSaver.save(
                                 image: image, asset: asset, platform: gallery.platform,
                                 creationDate: creationDate, requestID: gallery.debug.requestID, allowLivePhoto: allowLivePhoto
                             )
-                            guard operationGate.accepts(generation) else { throw CancellationError() }
-                            if failedImageIndices.contains(index) { failedImageIndices.removeAll { $0 == index } }
-                            updateDebugImageCandidate(image.candidate, asset: asset, purpose: "save", failures: [])
-                            setImageResolutionState(.resolvedOriginal, at: index)
+                            guard self.operationGate.accepts(generation) else { throw CancellationError() }
+                            if self.failedImageIndices.contains(index) { self.failedImageIndices.removeAll { $0 == index } }
+                            self.updateDebugImageCandidate(image.candidate, asset: asset, purpose: "save", failures: [])
+                            self.setImageResolutionState(.resolvedOriginal, at: index)
                             successes += 1
                             if outcome == .liveSaved { liveSuccesses += 1 }
                             if outcome == .liveSaveFailedButStillSaved ||
@@ -1079,11 +1079,11 @@ final class ExtractorViewModel: ObservableObject {
                             }
                         } catch {
                             try Task.checkCancellation()
-                            guard operationGate.accepts(generation) else { throw CancellationError() }
-                            setImageResolutionState(.failed, at: index)
+                            guard self.operationGate.accepts(generation) else { throw CancellationError() }
+                            self.setImageResolutionState(.failed, at: index)
                             guard isBatch, (error as? MediaError) != .permissionDenied else { throw error }
-                            if !failedImageIndices.contains(index) { failedImageIndices.append(index) }
-                            if successes == 0 { errorMessage = userFacingMessage(for: error) }
+                            if !self.failedImageIndices.contains(index) { self.failedImageIndices.append(index) }
+                            if successes == 0 { self.errorMessage = self.userFacingMessage(for: error) }
                         }
                     }
                 }

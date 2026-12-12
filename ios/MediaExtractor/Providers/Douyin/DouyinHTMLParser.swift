@@ -77,11 +77,11 @@ struct DouyinHTMLParser {
         for item in ProviderParsing.dictionaries(in: state) {
             let itemID = ProviderParsing.firstText(item, keys: "aweme_id", "awemeId", "group_id")
             if let targetWorkID, let itemID, targetWorkID != itemID { continue }
-            let keys = Set(item.keys)
             var score = 0
-            if !keys.isDisjoint(with: ["aweme_id", "awemeId", "group_id"]) { score += 4 }
-            if !keys.isDisjoint(with: ["desc", "description", "title"]) { score += 1 }
-            if !keys.isDisjoint(with: ["images", "image_list", "image_post_info", "imagePostInfo", "video"]) { score += 3 }
+            if item["aweme_id"] != nil || item["awemeId"] != nil || item["group_id"] != nil { score += 4 }
+            if item["desc"] != nil || item["description"] != nil || item["title"] != nil { score += 1 }
+            if item["images"] != nil || item["image_list"] != nil || item["image_post_info"] != nil
+                || item["imagePostInfo"] != nil || item["video"] != nil { score += 3 }
             if score > bestScore { best = item; bestScore = score }
         }
         return bestScore >= 3 ? best : nil

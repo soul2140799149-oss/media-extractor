@@ -8,6 +8,7 @@ public struct URLExtractor: Sendable {
     private static let trailingPunctuation = Set(
         "，。；：！？、》】」』”’　"
     )
+    private static let numericEntity = try! NSRegularExpression(pattern: #"&#(x?[0-9A-Fa-f]+);"#)
 
     private let router: PlatformRouter
 
@@ -20,7 +21,7 @@ public struct URLExtractor: Sendable {
         guard let first = candidates.first else {
             throw MediaError.invalidURL("没有找到 http 或 https 分享链接。")
         }
-        return extractFirstSupportedURL(from: text) ?? first
+        return candidates.first { (try? router.identify($0)) != nil } ?? first
     }
 
     public func extractFirstSupportedURL(from text: String) -> URL? {
@@ -43,27 +44,34 @@ public struct URLExtractor: Sendable {
     }
 
     static func decodeHTMLEntities(_ text: String) -> String {
+        guard text.utf8.contains(0x26), text.utf8.contains(0x3B) else { return text }
         var result = text
             .replacingOccurrences(of: "&amp;", with: "&")
             .replacingOccurrences(of: "&quot;", with: "\"")
             .replacingOccurrences(of: "&#39;", with: "'")
             .replacingOccurrences(of: "&lt;", with: "<")
             .replacingOccurrences(of: "&gt;", with: ">")
-        let numeric = try! NSRegularExpression(pattern: #"&#(x?[0-9A-Fa-f]+);"#)
-        while true {
-            let range = NSRange(result.startIndex..<result.endIndex, in: result)
-            guard let match = numeric.firstMatch(in: result, range: range),
-                  let fullRange = Range(match.range(at: 0), in: result),
-                  let valueRange = Range(match.range(at: 1), in: result)
-            else { break }
-            let token = String(result[valueRange])
-            let radix = token.lowercased().hasPrefix("x") ? 16 : 10
-            let digits = radix == 16 ? String(token.dropFirst()) : token
-            guard let value = UInt32(digits, radix: radix), let scalar = UnicodeScalar(value) else {
-                result.replaceSubrange(fullRange, with: "")
-                continue
+        // Build one output per layer rather than scanning the page again for every entity.
+        while result.contains("&#") {
+            let input = result
+            let range = NSRange(input.startIndex..<input.endIndex, in: input)
+            var start = input.startIndex
+            var decoded = ""
+            numericEntity.enumerateMatches(in: input, options: [], range: range) { match, _, _ in
+                guard let match, let full = Range(match.range, in: input),
+                      let value = Range(match.range(at: 1), in: input) else { return }
+                decoded.append(contentsOf: input[start..<full.lowerBound])
+                let token = input[value]
+                let hex = token.first == "x"
+                if let number = UInt32(hex ? token.dropFirst() : token, radix: hex ? 16 : 10),
+                   let scalar = UnicodeScalar(number) {
+                    decoded.unicodeScalars.append(scalar)
+                }
+                start = full.upperBound
             }
-            result.replaceSubrange(fullRange, with: String(Character(scalar)))
+            guard start != input.startIndex else { break }
+            decoded.append(contentsOf: input[start...])
+            result = decoded
         }
         return result
     }
