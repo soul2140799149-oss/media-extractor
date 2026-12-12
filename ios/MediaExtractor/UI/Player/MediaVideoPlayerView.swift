@@ -38,6 +38,7 @@ struct MediaVideoPlayerView: View {
                             }
                         }
                         .labelsHidden()
+                        .disabled(model.isSaving)
                         .pickerStyle(.menu)
                         .tint(AppTheme.brandGreen)
                     }
@@ -79,6 +80,7 @@ struct MediaVideoPlayerView: View {
                             }
                         }
                         .labelsHidden()
+                        .disabled(model.isSaving)
                         .pickerStyle(.menu)
                         .tint(AppTheme.brandGreen)
                     }
@@ -117,7 +119,7 @@ struct MediaVideoPlayerView: View {
                 }
             }
             .appCard()
-            .onAppear { model.preparePlayer() }
+            .onAppear { if model.player == nil { model.preparePlayer() } }
         }
     }
 

@@ -108,6 +108,7 @@ public actor VideoDownloader {
                 }
             )
             do {
+                try Task.checkCancellation()
                 try self.validator.validateVideoFile(downloaded.fileURL, contentType: downloaded.contentType)
                 let lowerType = downloaded.contentType?.lowercased()
                 if downloaded.finalURL.pathExtension.lowercased() == "m3u8"

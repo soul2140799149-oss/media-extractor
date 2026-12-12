@@ -7,14 +7,37 @@ public struct LivePhotoVideoMetadataWriter: Sendable {
     public static let contentKey = "com.apple.quicktime.content.identifier"
     public static let stillKey = "com.apple.quicktime.still-image-time"
 
-    public func write(source: URL, identifier: String, directory: URL) async throws -> URL {
+    struct Source {
+        let asset: AVURLAsset
+        let video: AVAssetTrack
+        let audio: [AVAssetTrack]
+        let duration: CMTime
+    }
+
+    // Inspect the precise asset once, then pass its loaded tracks directly to the reader.
+    func prepare(_ source: URL) async throws -> Source {
+        try Task.checkCancellation()
         let asset = AVURLAsset(url: source, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
-        let videos = try await asset.loadTracks(withMediaType: .video)
-        let audio = try await asset.loadTracks(withMediaType: .audio)
-        guard videos.count == 1, let videoTrack = videos.first else { throw LivePhotoError.unsupportedVideoTrack }
-        let sourceDuration = try await asset.load(.duration)
+        let (tracks, duration, playable) = try await asset.load(.tracks, .duration, .isPlayable)
+        let videos = tracks.filter { $0.mediaType == .video }
+        guard playable, duration.isNumeric, duration > .zero, videos.count == 1,
+              let video = videos.first else { throw LivePhotoError.unsupportedVideoTrack }
+        return Source(asset: asset, video: video, audio: tracks.filter { $0.mediaType == .audio }, duration: duration)
+    }
+
+    public func write(source: URL, identifier: String, directory: URL) async throws -> URL {
+        let prepared = try await prepare(source)
+        return try await write(prepared, identifier: identifier, directory: directory)
+    }
+
+    func write(_ source: Source, identifier: String, directory: URL) async throws -> URL {
+        try Task.checkCancellation()
+        let asset = source.asset
+        let videoTrack = source.video
+        let audio = source.audio
+        let sourceDuration = source.duration
         let sourceVideoRange = try await videoTrack.load(.timeRange)
-        guard sourceDuration.isNumeric, sourceDuration > .zero, sourceVideoRange.duration > .zero else {
+        guard sourceVideoRange.duration > .zero else {
             throw LivePhotoError.unsupportedVideoTrack
         }
         let destination = directory.appendingPathComponent("paired.mov")
@@ -22,7 +45,7 @@ public struct LivePhotoVideoMetadataWriter: Sendable {
         let writer = try AVAssetWriter(outputURL: destination, fileType: .mov)
         writer.movieTimeScale = max(600, sourceDuration.timescale, sourceVideoRange.duration.timescale)
         var channels: [(AVAssetReaderTrackOutput, AVAssetWriterInput)] = []
-        for track in videos + audio {
+        for track in [videoTrack] + audio {
             let formats = try await track.load(.formatDescriptions)
             guard let format = formats.first else { throw LivePhotoError.unsupportedVideoTrack }
             let output = AVAssetReaderTrackOutput(track: track, outputSettings: nil)
@@ -98,8 +121,8 @@ public struct LivePhotoVideoMetadataWriter: Sendable {
             try Task.checkCancellation()
             guard writer.status == .completed else { throw LivePhotoError.assetWriterFailed }
             let verified = AVURLAsset(url: destination, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
-            let outputDuration = try await verified.load(.duration)
-            let outputVideos = try await verified.loadTracks(withMediaType: .video)
+            let (outputDuration, tracks, metadata) = try await verified.load(.duration, .tracks, .metadata)
+            let outputVideos = tracks.filter { $0.mediaType == .video }
             guard let outputVideo = outputVideos.first, outputVideos.count == 1 else {
                 throw LivePhotoError.pairedPhotoValidationFailed
             }
@@ -109,9 +132,8 @@ public struct LivePhotoVideoMetadataWriter: Sendable {
                   abs(sourceVideoRange.end.seconds - outputVideoRange.end.seconds) <= rounding else {
                 throw LivePhotoError.pairedPhotoValidationFailed
             }
-            let outputAudio = try await verified.loadTracks(withMediaType: .audio)
-            let outputMetadata = try await verified.loadTracks(withMediaType: .metadata)
-            let metadata = try await verified.load(.metadata)
+            let outputAudio = tracks.filter { $0.mediaType == .audio }
+            let outputMetadata = tracks.filter { $0.mediaType == .metadata }
             var matchingID = false
             for entry in metadata where entry.key as? String == Self.contentKey {
                 if try await entry.load(.stringValue) == identifier { matchingID = true }

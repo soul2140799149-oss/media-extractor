@@ -24,7 +24,7 @@ public actor LivePhotoImageSaver {
             record("staticSave_liveDisabled", asset: asset, platform: platform)
             return .stillSaved
         }
-        let candidates = asset.motion?.candidates ?? []
+        let candidates = VideoCandidatePolicy.saveable(asset.motion?.candidates ?? [], platform: platform)
         record("stillDownloadSuccess", asset: asset, platform: platform)
         return try await LivePhotoSaveFallback.save(hasMotion: !candidates.isEmpty) {
             let directory = try LivePhotoWorkspace.create()
@@ -32,12 +32,9 @@ public actor LivePhotoImageSaver {
             let still = directory.appendingPathComponent("source-image")
             try image.data.write(to: still, options: .atomic)
             do {
-                let safe = VideoCandidatePolicy.saveable(candidates, platform: platform).filter {
-                    $0.url.pathExtension.lowercased() != "m3u8"
-                }
                 // Validate and assemble inside candidate resolution so an unplayable first
                 // mirror can fall through. PhotoKit is called only once, after a valid pair.
-                let resolution = try await MediaCandidateResolver().resolve(safe) { candidate, _ in
+                let resolution = try await MediaCandidateResolver().resolve(candidates) { candidate, _ in
                     let downloaded = try await self.downloader.download(
                         variants: [candidate], platform: platform, requestID: requestID,
                         maximumBytes: 200 * 1024 * 1024

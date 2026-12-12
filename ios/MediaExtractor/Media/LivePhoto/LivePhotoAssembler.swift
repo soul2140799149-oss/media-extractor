@@ -16,12 +16,14 @@ public actor LivePhotoAssembler: LivePhotoAssembling {
         guard FileManager.default.fileExists(atPath: motionVideoURL.path) else { throw LivePhotoError.missingMotionVideo }
         // A file signature or an audio track is not proof of playable image motion.
         // Silent videos pass; audio-only, corrupt and zero-duration files do not.
-        _ = try await MotionAssetInspector().inspect(motionVideoURL)
+        let writer = LivePhotoVideoMetadataWriter()
+        let source = try await writer.prepare(motionVideoURL)
+        try Task.checkCancellation()
         let directory = try LivePhotoWorkspace.create()
         do {
             let identifier = UUID().uuidString
             let photo = try LivePhotoImageMetadataWriter().write(source: stillImageURL, identifier: identifier, directory: directory)
-            let video = try await LivePhotoVideoMetadataWriter().write(source: motionVideoURL, identifier: identifier, directory: directory)
+            let video = try await writer.write(source, identifier: identifier, directory: directory)
             return LivePhotoPair(photoURL: photo, pairedVideoURL: video, assetIdentifier: identifier, temporaryDirectory: directory)
         } catch {
             LivePhotoWorkspace.cleanup(directory)

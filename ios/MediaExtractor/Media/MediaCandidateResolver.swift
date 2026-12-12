@@ -79,14 +79,14 @@ public struct MediaCandidateResolver: Sendable {
                     attempts: [],
                     metadataRefreshed: false
                 )
-            } catch is CancellationError {
-                throw MediaError.cancelled
-            } catch let error as MediaError where error == .cancelled {
-                throw error
             } catch {
+                if Task.isCancelled || error is CancellationError || (error as? MediaError) == .cancelled
+                    || (error as? NetworkError) == .cancelled || (error as? URLError)?.code == .cancelled {
+                    throw MediaError.cancelled
+                }
                 failures.append(CandidateFailure(
                     candidateIdentifier: candidate.candidateIdentifier,
-                    safeURL: Self.safeURL(candidate.candidateURL),
+                    safeURL: TraceSanitizer.safeURL(candidate.candidateURL),
                     reason: Self.safeReason(error)
                 ))
             }
@@ -131,13 +131,6 @@ public struct MediaCandidateResolver: Sendable {
         } catch {
             return (item.offset, .failure(.network(error.localizedDescription)))
         }
-    }
-
-    private static func safeURL(_ url: URL) -> String {
-        var components = URLComponents(url: url, resolvingAgainstBaseURL: false)
-        components?.query = nil
-        components?.fragment = nil
-        return components?.url?.absoluteString ?? "invalid-url"
     }
 
     private static func safeReason(_ error: Error) -> String {

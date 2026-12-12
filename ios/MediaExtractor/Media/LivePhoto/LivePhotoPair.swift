@@ -56,6 +56,7 @@ public enum LivePhotoSaveFallback {
             } catch {
                 try Task.checkCancellation()
                 if error is CancellationError { throw error }
+                if (error as? URLError)?.code == .cancelled || (error as? MediaError) == .permissionDenied { throw error }
                 if (error as? MediaError) == .cancelled || (error as? NetworkError) == .cancelled { throw error }
                 try await still()
                 return .liveSaveFailedButStillSaved

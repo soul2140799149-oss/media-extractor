@@ -16,6 +16,7 @@ public enum VideoCandidatePolicy {
                   provenance != .xhsMetaVideo,
                   provenance != .douyinWebKitVideoElement,
                   provenance != .xHLS,
+                  candidate.url.pathExtension.lowercased() != "m3u8",
                   candidate.progressive != false
             else { return false }
             return candidate.sourceTrust == .originalStrong || candidate.sourceTrust == .originalProbable
@@ -31,13 +32,9 @@ public enum VideoCandidatePolicy {
         candidates: [VideoVariant],
         platform: Platform
     ) -> [VideoVariant] {
-        var result: [VideoVariant] = []
         var seen: Set<String> = []
-        for candidate in ([selectedPreview].compactMap { $0 } + candidates) {
-            guard seen.insert(candidate.url.absoluteString).inserted else { continue }
-            result.append(candidate)
-        }
-        return saveable(result, platform: platform)
+        let ordered = [selectedPreview].compactMap { $0 } + candidates
+        return saveable(ordered, platform: platform).filter { seen.insert($0.url.absoluteString).inserted }
     }
 
     private static func effectiveProvenance(_ candidate: VideoVariant) -> CandidateProvenance {

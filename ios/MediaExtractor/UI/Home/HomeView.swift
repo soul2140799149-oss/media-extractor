@@ -82,7 +82,11 @@ struct HomeView: View {
             )
             model.noteLifecycleEvent("scene_\(phase.diagnosticName)")
         }
+        .onChange(of: autoClipboardRead) { _, enabled in
+            model.clipboardChanged(autoEnabled: enabled, isEditorFocused: inputIsFocused)
+        }
         .onReceive(NotificationCenter.default.publisher(for: UIPasteboard.changedNotification)) { _ in
+            guard autoClipboardRead else { return }
             model.clipboardChanged(autoEnabled: autoClipboardRead, isEditorFocused: inputIsFocused)
         }
     }
@@ -170,6 +174,7 @@ struct HomeView: View {
                     model.applyExplicitPaste(text)
                     inputIsFocused = false
                 }
+                .disabled(model.isSaving)
             }
 
             HStack(spacing: 12) {
@@ -183,7 +188,7 @@ struct HomeView: View {
                 Button(
                     model.isWaitingForInternalRetry
                         ? "立即手动提取"
-                        : (model.isLoading ? "正在提取…" : "开始提取")
+                        : (model.isSaving ? "正在保存…" : (model.isLoading ? "正在提取…" : "开始提取"))
                 ) {
                     inputIsFocused = false
                     model.startExtraction()

@@ -63,8 +63,10 @@ public actor PhotoLibrarySaver: PhotoLibrarySaving {
         }
     }
 
-    private func requireAuthorization() async throws {
+    func requireAuthorization() async throws {
+        try Task.checkCancellation()
         let state = await requestAddOnlyAuthorization()
+        try Task.checkCancellation()
         guard state == .authorized || state == .limited else {
             throw MediaError.permissionDenied
         }

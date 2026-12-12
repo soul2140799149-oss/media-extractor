@@ -19,35 +19,107 @@ public protocol HTTPTransportDiagnostics: Sendable {
     func diagnosticState(for url: URL) -> HTTPTransportDiagnosticState
 }
 
-private final class DownloadOperationBox: @unchecked Sendable {
+private final class TransferControl: @unchecked Sendable {
     private let lock = NSLock()
-    private var task: URLSessionDownloadTask?
+    private var task: URLSessionTask?
     private var progressTask: Task<Void, Never>?
+    private var cancelled = false
+    private var exceededLimit = false
 
-    func store(task: URLSessionDownloadTask, progressTask: Task<Void, Never>) {
+    func start(_ task: URLSessionTask, progressTask: Task<Void, Never>? = nil) {
         lock.lock()
         self.task = task
         self.progressTask = progressTask
+        let alreadyCancelled = cancelled
         lock.unlock()
+        if alreadyCancelled { task.cancel() } else { task.resume() }
     }
 
-    func finish() {
+    func finish() -> Bool {
         lock.lock()
-        progressTask?.cancel()
+        let poller = progressTask
+        let tooLarge = exceededLimit
         progressTask = nil
         task = nil
         lock.unlock()
+        poller?.cancel()
+        return tooLarge
     }
 
-    func cancel() {
+    func cancel(overLimit: Bool = false) {
         lock.lock()
-        task?.cancel()
-        progressTask?.cancel()
+        cancelled = true
+        exceededLimit = exceededLimit || overLimit
+        let transfer = task
+        let poller = progressTask
         lock.unlock()
+        transfer?.cancel()
+        poller?.cancel()
     }
 }
 
-private final class RedirectBlockingDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+private final class RedirectBlockingDelegate: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+    // Registration can occur on any executor. Only URLSession's serial delegate
+    // queue mutates the buffers, so appending a chunk never copies a shared Data.
+    private final class Body {
+        let limit: Int
+        let continuation: CheckedContinuation<(Data, HTTPURLResponse), Error>
+        var data = Data()
+        var tooLarge = false
+
+        init(limit: Int, continuation: CheckedContinuation<(Data, HTTPURLResponse), Error>) {
+            self.limit = limit
+            self.continuation = continuation
+        }
+    }
+
+    private let lock = NSLock()
+    private var bodies: [Int: Body] = [:]
+
+    func register(_ task: URLSessionDataTask, limit: Int, continuation: CheckedContinuation<(Data, HTTPURLResponse), Error>) {
+        lock.withLock { bodies[task.taskIdentifier] = Body(limit: limit, continuation: continuation) }
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
+                    completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
+        guard let body = lock.withLock({ bodies[dataTask.taskIdentifier] }) else {
+            completionHandler(.cancel)
+            return
+        }
+        if response.expectedContentLength > Int64(body.limit) {
+            body.tooLarge = true
+            completionHandler(.cancel)
+            return
+        }
+        if response.expectedContentLength > 0 {
+            body.data.reserveCapacity(min(Int(response.expectedContentLength), 1024 * 1024))
+        }
+        completionHandler(.allow)
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        guard let body = lock.withLock({ bodies[dataTask.taskIdentifier] }), !body.tooLarge else { return }
+        guard data.count <= body.limit - body.data.count else {
+            body.tooLarge = true
+            dataTask.cancel()
+            return
+        }
+        body.data.append(data)
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        guard let body = lock.withLock({ bodies.removeValue(forKey: task.taskIdentifier) }) else { return }
+        if body.tooLarge {
+            body.continuation.resume(throwing: NetworkError.responseTooLarge(body.limit))
+        } else if let error {
+            body.continuation.resume(throwing: error)
+        } else if let response = task.response as? HTTPURLResponse {
+            body.continuation.resume(returning: (body.data, response))
+        } else {
+            body.continuation.resume(throwing: NetworkError.invalidResponse)
+        }
+    }
+
     func urlSession(
         _ session: URLSession,
         task: URLSessionTask,
@@ -76,19 +148,21 @@ public final class URLSessionTransport: HTTPTransport, @unchecked Sendable {
         self.session = URLSession(configuration: configuration, delegate: delegate, delegateQueue: nil)
     }
 
+    deinit { session.invalidateAndCancel() }
+
     public func data(for request: URLRequest, maximumBytes: Int) async throws -> (Data, HTTPURLResponse) {
-        let (bytes, rawResponse) = try await session.bytes(for: request)
-        guard let response = rawResponse as? HTTPURLResponse else { throw NetworkError.invalidResponse }
-        if response.expectedContentLength > Int64(maximumBytes) {
-            throw NetworkError.responseTooLarge(maximumBytes)
+        try Task.checkCancellation()
+        guard maximumBytes >= 0 else { throw NetworkError.responseTooLarge(maximumBytes) }
+        let control = TransferControl()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                let task = session.dataTask(with: request)
+                redirectDelegate.register(task, limit: maximumBytes, continuation: continuation)
+                control.start(task)
+            }
+        } onCancel: {
+            control.cancel()
         }
-        var data = Data()
-        data.reserveCapacity(min(maximumBytes, max(0, Int(response.expectedContentLength))))
-        for try await byte in bytes {
-            if data.count >= maximumBytes { throw NetworkError.responseTooLarge(maximumBytes) }
-            data.append(byte)
-        }
-        return (data, response)
     }
 
     public func download(
@@ -96,11 +170,15 @@ public final class URLSessionTransport: HTTPTransport, @unchecked Sendable {
         maximumBytes: Int,
         progress: @escaping @Sendable (Int64, Int64?) -> Void
     ) async throws -> (URL, HTTPURLResponse) {
-        let box = DownloadOperationBox()
+        try Task.checkCancellation()
+        let box = TransferControl()
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
                 let task = session.downloadTask(with: request) { temporaryURL, rawResponse, error in
-                    box.finish()
+                    if box.finish() {
+                        continuation.resume(throwing: NetworkError.responseTooLarge(maximumBytes))
+                        return
+                    }
                     if let error {
                         continuation.resume(throwing: error)
                         return
@@ -131,15 +209,14 @@ public final class URLSessionTransport: HTTPTransport, @unchecked Sendable {
                             ? task.countOfBytesExpectedToReceive
                             : nil
                         progress(received, expected)
-                        if received > Int64(maximumBytes) {
-                            task.cancel()
+                        if received > Int64(maximumBytes) || (expected ?? 0) > Int64(maximumBytes) {
+                            box.cancel(overLimit: true)
                             break
                         }
                         try? await Task.sleep(nanoseconds: 150_000_000)
                     }
                 }
-                box.store(task: task, progressTask: progressTask)
-                task.resume()
+                box.start(task, progressTask: progressTask)
             }
         } onCancel: {
             box.cancel()
@@ -187,6 +264,7 @@ public actor HTTPClient {
         _ request: HTTPRequest,
         retryPolicy: RetryPolicy? = nil
     ) async throws -> HTTPResponse {
+        var request = request
         let policy = retryPolicy ?? defaultRetryPolicy
         var currentURL = try safetyPolicy.validate(request.url, purpose: request.purpose, platform: request.platform)
         var chain: [RedirectHop] = []
@@ -198,7 +276,9 @@ public actor HTTPClient {
             if request.platform == .xiaohongshu,
                request.purpose == .page,
                let embedded = URLSafetyPolicy.xiaohongshuRedirectPathTarget(currentURL) {
-                currentURL = try safetyPolicy.validate(embedded, purpose: .page, platform: .xiaohongshu)
+                let target = try safetyPolicy.validate(embedded, purpose: .page, platform: .xiaohongshu)
+                Self.adjustHeaders(&request, from: currentURL, to: target)
+                currentURL = target
                 if !visited.insert(currentURL.absoluteString).inserted { throw NetworkError.redirectLoop }
             }
             let result = try await performDataRequest(
@@ -224,6 +304,7 @@ public actor HTTPClient {
                     throw NetworkError.redirectLoop
                 }
                 chain.append(.init(statusCode: status, sourceURL: currentURL, targetURL: nextURL))
+                Self.adjustHeaders(&request, from: currentURL, to: nextURL)
                 currentURL = nextURL
                 continue
             }
@@ -263,6 +344,7 @@ public actor HTTPClient {
         allowHTTPErrorResponse: Bool = false,
         progress: @escaping @Sendable (Int64, Int64?) -> Void = { _, _ in }
     ) async throws -> HTTPDownloadedFile {
+        var request = request
         let policy = retryPolicy ?? defaultRetryPolicy
         var currentURL = try safetyPolicy.validate(request.url, purpose: request.purpose, platform: request.platform)
         var chain: [RedirectHop] = []
@@ -293,6 +375,7 @@ public actor HTTPClient {
                 )
                 guard visited.insert(nextURL.absoluteString).inserted else { throw NetworkError.redirectLoop }
                 chain.append(.init(statusCode: status, sourceURL: currentURL, targetURL: nextURL))
+                Self.adjustHeaders(&request, from: currentURL, to: nextURL)
                 currentURL = nextURL
                 continue
             }
@@ -542,6 +625,15 @@ public actor HTTPClient {
     }
 
     private static let redirectStatusCodes: Set<Int> = [301, 302, 303, 307, 308]
+
+    private static func adjustHeaders(_ request: inout HTTPRequest, from source: URL, to target: URL) {
+        guard source.host?.lowercased() != target.host?.lowercased() ||
+              source.scheme?.lowercased() != target.scheme?.lowercased() || source.port != target.port else { return }
+        // URLSession can still apply the destination's own scoped cookies.
+        request.headers = request.headers.filter {
+            !["cookie", "authorization", "proxy-authorization"].contains($0.key.lowercased())
+        }
+    }
 
     private static func makeURLRequest(_ request: HTTPRequest, url: URL) -> URLRequest {
         let cachePolicy: URLRequest.CachePolicy = request.cacheMode == .reloadIgnoringCache

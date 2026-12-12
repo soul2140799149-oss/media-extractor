@@ -46,13 +46,14 @@ enum DouyinMotionEnrichment {
     static func merge(_ snapshot: DouyinMotionSnapshot, into result: MediaResult) -> MediaResult {
         guard snapshot.workID == result.metadata["contentID"], ["rsc", "dom"].contains(snapshot.source) else { return result }
         var updated = result
+        let slidesByIndex = Dictionary(grouping: snapshot.slides, by: \.sourceIndex)
         for index in updated.images.indices where VideoCandidatePolicy.saveable(
             updated.images[index].motion?.candidates ?? [], platform: .douyin
         ).isEmpty {
             let image = updated.images[index]
-            let matches = snapshot.slides.filter { slide in
+            guard let sourceIndex = image.sourceIndex, let slides = slidesByIndex[sourceIndex] else { continue }
+            let matches = slides.filter { slide in
                 // Keep the original, uncompressed index AND require still-image identity evidence.
-                guard slide.sourceIndex == image.sourceIndex else { return false }
                 if let left = image.resourceID, let right = slide.resourceID { return left == right }
                 return slide.imageURLs.contains { url in image.candidates.contains { sameResource($0.url, url) } }
             }

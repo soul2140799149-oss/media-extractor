@@ -91,6 +91,8 @@ public struct NetworkTraceContext: Sendable {
 enum TraceSanitizer {
     static func safeURL(_ url: URL) -> String {
         var components = URLComponents(url: url, resolvingAgainstBaseURL: false)
+        components?.user = nil
+        components?.password = nil
         components?.query = nil
         components?.fragment = nil
         return components?.url?.absoluteString ?? "invalid-url"

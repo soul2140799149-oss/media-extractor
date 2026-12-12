@@ -50,12 +50,28 @@ private final class DouyinMotionPageLoader: NSObject, WKNavigationDelegate {
                     guard let self else { return }
                     var activated = 0
                     var bestCount = -1
+                    let script = DouyinMotionPageScript.source(workID: workID, includeDiagnostics: _isDebugAssertConfiguration())
+                    var lastText: String?
+                    var lastWasDOM = false
+                    let decoder = JSONDecoder()
                     while !Task.isCancelled && self.continuation != nil {
                         do {
                             try await Task.sleep(nanoseconds: 200_000_000)
-                            let raw = try await web.evaluateJavaScript(DouyinMotionPageScript.source(workID: workID))
-                            guard let text = raw as? String, let data = text.data(using: .utf8), data.count <= 4_000_000,
-                                  var snapshot = try? JSONDecoder().decode(DouyinMotionSnapshot.self, from: data), snapshot.workID == workID else { continue }
+                            let raw = try await web.evaluateJavaScript(script)
+                            try Task.checkCancellation()
+                            guard let text = raw as? String else { continue }
+                            if text == lastText {
+                                if lastWasDOM, activated < imageCount {
+                                    await self.activateSlide(activated, in: web)
+                                    activated += 1
+                                }
+                                continue
+                            }
+                            guard text.utf8.count <= 4_000_000,
+                                  var snapshot = try? decoder.decode(DouyinMotionSnapshot.self, from: Data(text.utf8)),
+                                  snapshot.workID == workID else { continue }
+                            lastText = text
+                            lastWasDOM = snapshot.source == "dom" && !snapshot.slides.isEmpty
                             if snapshot.source == "dom", let previous = best, previous.source == "dom" {
                                 for i in snapshot.slides.indices {
                                     let slide = snapshot.slides[i]
@@ -65,27 +81,36 @@ private final class DouyinMotionPageLoader: NSObject, WKNavigationDelegate {
                                     }
                                 }
                             }
-                            let cookies = await web.configuration.websiteDataStore.httpCookieStore.allMotionCookies()
-                            var headers: [String: [String: String]] = [:]
-                            for slide in snapshot.slides {
-                                guard let video = ProviderParsing.jsonObject(slide.videoJSON) as? [String: Any] else { continue }
-                                for candidate in ImageMotionExtractor.douyin(["video": video], referer: url)?.candidates ?? [] {
-                                    headers[candidate.url.absoluteString] = WebCookieBridge().requestHeaders(cookies: cookies, for: candidate.url)
-                                }
-                            }
-                            snapshot.cookieHeaders = headers
                             snapshot.diagnostics?["lookupMode"] = "nonblocking_desktop"
                             let matched = DouyinMotionEnrichment.merge(snapshot, into: result)
                             let count = DouyinMotionEnrichment.usableMotionCount(matched)
                             if count >= bestCount {
+                                if count > 0 {
+                                    let cookies = await web.configuration.websiteDataStore.httpCookieStore.allMotionCookies()
+                                    try Task.checkCancellation()
+                                    let bridge = WebCookieBridge()
+                                    var headers: [String: [String: String]] = [:]
+                                    for image in matched.images {
+                                        for candidate in image.motion?.candidates ?? [] where headers[candidate.url.absoluteString] == nil {
+                                            headers[candidate.url.absoluteString] = bridge.requestHeaders(cookies: cookies, for: candidate.url)
+                                        }
+                                    }
+                                    snapshot.cookieHeaders = headers
+                                }
                                 best = snapshot
                                 bestCount = count
                             }
+                            #if DEBUG
                             LiveDebugStore.shared.record(workID: workID, name: "dy_web_status", value: snapshot.diagnostics ?? [:])
                             if let raw = snapshot.detailJSON, let object = ProviderParsing.jsonObject(raw) {
                                 LiveDebugStore.shared.record(workID: workID, name: "dy_rsc_detail", value: object)
                             }
-                            if count == imageCount { finish(.success(snapshot)); return }
+                            #endif
+                            // Mixed galleries need not wait for static photos to acquire a video.
+                            let completeRSC = snapshot.source == "rsc" && snapshot.slides.count == imageCount
+                                && count > 0 && count == Int(snapshot.diagnostics?["rscImagesWithVideo"] ?? "")
+                                && matched.images.filter(\.isLiveCandidate).count == count
+                            if count == imageCount || completeRSC { finish(.success(snapshot)); return }
                             if let reason = DouyinMotionEnrichment.terminalReason(for: snapshot) {
                                 snapshot.diagnostics?["stopReason"] = reason
                                 LiveDebugStore.shared.record(workID: workID, name: "dy_web_status", value: snapshot.diagnostics ?? [:])
@@ -93,9 +118,8 @@ private final class DouyinMotionPageLoader: NSObject, WKNavigationDelegate {
                                 final.diagnostics?["stopReason"] = reason
                                 finish(.success(final)); return
                             }
-                            if snapshot.source == "dom", !snapshot.slides.isEmpty, activated < imageCount {
-                                let script = "(() => { const s = document.querySelectorAll('.dySwiperSlide')[\(activated)]; if (!s) return; const w = s.closest('.swiper,.swiper-container'); if (w && w.swiper) w.swiper.slideTo(\(activated)); else s.scrollIntoView({block:'nearest',inline:'center'}); })()"
-                                _ = try? await web.evaluateJavaScript(script)
+                            if lastWasDOM, activated < imageCount {
+                                await self.activateSlide(activated, in: web)
                                 activated += 1
                             }
                         } catch {
@@ -108,6 +132,11 @@ private final class DouyinMotionPageLoader: NSObject, WKNavigationDelegate {
         } onCancel: {
             Task { @MainActor [weak self] in self?.finish(.failure(CancellationError())) }
         }
+    }
+
+    private func activateSlide(_ index: Int, in web: WKWebView) async {
+        let script = "(() => { const s = document.querySelectorAll('.dySwiperSlide')[\(index)]; if (!s) return; const w = s.closest('.swiper,.swiper-container'); if (w && w.swiper) w.swiper.slideTo(\(index)); else s.scrollIntoView({block:'nearest',inline:'center'}); })()"
+        _ = try? await web.evaluateJavaScript(script)
     }
 
     private func finish(_ result: Result<DouyinMotionSnapshot, Error>) {

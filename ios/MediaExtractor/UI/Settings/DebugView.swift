@@ -39,9 +39,6 @@ struct DebugView: View {
     }
 
     private func safeURL(_ url: URL) -> String {
-        var components = URLComponents(url: url, resolvingAgainstBaseURL: false)
-        components?.query = nil
-        components?.fragment = nil
-        return components?.url?.absoluteString ?? "invalid-url"
+        TraceSanitizer.safeURL(url)
     }
 }

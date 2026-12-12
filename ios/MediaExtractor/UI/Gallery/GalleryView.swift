@@ -82,6 +82,15 @@ struct GalleryView: View {
                         .accessibilityLabel("保存全部")
                 }
                 .disabled(model.isLoading || model.isDetectingMotion)
+                if !model.failedImageIndices.isEmpty {
+                    Button {
+                        model.retryFailedImages()
+                    } label: {
+                        Label("仅重试失败的 \(model.failedImageIndices.count) 张", systemImage: "arrow.clockwise")
+                    }
+                    .buttonStyle(AppButtonStyle(variant: .secondary))
+                    .disabled(model.isLoading || model.isDetectingMotion)
+                }
             }
             .appCard()
             #if DEBUG
@@ -90,7 +99,7 @@ struct GalleryView: View {
             }
             .onReceive(NotificationCenter.default.publisher(for: .liveDebugChanged).receive(on: DispatchQueue.main)) { _ in diagnosticRevision += 1 }
             #endif
-            .task(id: model.selectedImageIndex) {
+            .task(id: model.previewRequestID) {
                 await model.loadSelectedPreview()
             }
         }
@@ -116,6 +125,9 @@ struct GalleryView: View {
                         .font(.system(size: 34))
                     Text("暂时无法显示预览")
                         .font(.subheadline.weight(.semibold))
+                    Button("重试预览") { model.retryPreview() }
+                        .buttonStyle(.bordered)
+                        .disabled(model.isLoading)
                 }
                 .foregroundStyle(Color(uiColor: .systemOrange))
             } else {
